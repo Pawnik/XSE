@@ -66,11 +66,36 @@ uint64_t KernelMemory::ReserveGraphicsAddressSpace(uint64_t size, bool gpuWindow
     return window;
 }
 
+uint64_t KernelMemory::AllocateGraphicsMemory(uint64_t size) {
+    constexpr uint64_t Alignment = 64ull * 1024;
+    if (cpuGraphicsWindow_ == 0 || size == 0 ||
+        size > std::numeric_limits<uint64_t>::max() - (Alignment - 1)) {
+        return 0;
+    }
+
+    const uint64_t alignedSize = (size + Alignment - 1) & ~(Alignment - 1);
+    if (alignedSize > graphicsWindowSize_ - cpuGraphicsOffset_) {
+        return 0;
+    }
+
+    const uint64_t address = cpuGraphicsWindow_ + cpuGraphicsOffset_;
+    if (!memory_.RegisterDemandPagedRange(
+        address,
+        alignedSize,
+        memory::MemoryPermission::Read | memory::MemoryPermission::Write
+    )) {
+        return 0;
+    }
+    cpuGraphicsOffset_ += alignedSize;
+    return address;
+}
+
 void KernelMemory::Reset() noexcept {
     allocationProtections_.clear();
     graphicsWindowSize_ = 0;
     cpuGraphicsWindow_ = 0;
     gpuGraphicsWindow_ = 0;
+    cpuGraphicsOffset_ = 0;
 }
 
 bool KernelMemory::IsValidProtection(uint32_t protection) {

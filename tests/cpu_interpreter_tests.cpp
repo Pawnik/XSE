@@ -157,6 +157,43 @@ int main() {
     CHECK(std::to_integer<uint8_t>(memoryCheck[3]) == 0x12);
 
     // --------------------------------------------------------
+    // A demand-paged guest range is committed when the CPU first writes it.
+    // --------------------------------------------------------
+
+    constexpr uint64_t DemandPagedBase = 0x4000000000;
+    CHECK(memory.Reserve(DemandPagedBase, PAGE * 2));
+    CHECK(memory.RegisterDemandPagedRange(
+        DemandPagedBase,
+        PAGE * 2,
+        MemoryPermission::Read | MemoryPermission::Write
+    ));
+
+    state.Reset();
+    state.SetRIP(BASE);
+    const std::array<std::byte, 17> demandPagedProgram{
+        // MOV RAX, 0x4000000000
+        std::byte{0x48}, std::byte{0xB8},
+        std::byte{0x00}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+        std::byte{0x40}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+        // MOV DWORD PTR [RAX], 0x12345678
+        std::byte{0xC7}, std::byte{0x00},
+        std::byte{0x78}, std::byte{0x56},
+        std::byte{0x34}, std::byte{0x12},
+        std::byte{0xF4}
+    };
+    CHECK(memory.Write(BASE, demandPagedProgram));
+    const RunResult demandPagedResult = cpu.Run(20);
+    CHECK(demandPagedResult.reason == StepResult::Halted);
+    CHECK(memory.IsMapped(DemandPagedBase, 4, MemoryPermission::Write));
+    CHECK(memory.Read(DemandPagedBase, memoryCheck));
+    CHECK(std::to_integer<uint8_t>(memoryCheck[0]) == 0x78);
+    CHECK(std::to_integer<uint8_t>(memoryCheck[1]) == 0x56);
+    CHECK(std::to_integer<uint8_t>(memoryCheck[2]) == 0x34);
+    CHECK(std::to_integer<uint8_t>(memoryCheck[3]) == 0x12);
+
+    // --------------------------------------------------------
     // SIB: [RAX + RCX*4 + 8].
     // --------------------------------------------------------
 

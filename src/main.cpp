@@ -671,6 +671,19 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool tra
     if (const auto* module = emulator.GetModuleManager().FindImage(rip)) {
         std::cout << " (" << module->name << "+0x" << rip - module->base << ')';
     }
+    constexpr std::array<const char*, 16> RegisterNames{
+        "RAX", "RCX", "RDX", "RBX", "RSP", "RBP", "RSI", "RDI",
+        "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"
+    };
+    std::cout << "\nRegisters:";
+    for (size_t index = 0; index < RegisterNames.size(); ++index) {
+        std::cout << (index % 4 == 0 ? "\n  " : "  ")
+                  << RegisterNames[index] << ": 0x"
+                  << cpu.ReadRegister(
+                      static_cast<xse::cpu::GPR>(index),
+                      xse::cpu::RegisterWidth::Qword
+                  );
+    }
     std::cout << std::dec << '\n' << std::flush;
 
     switch (result.reason) {

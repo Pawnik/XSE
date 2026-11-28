@@ -95,6 +95,14 @@ private:
         int64_t value,
         void* userData
     );
+    static bool MemoryInvalidHook(
+        uc_engine* engine,
+        uc_mem_type type,
+        uint64_t address,
+        int size,
+        int64_t value,
+        void* userData
+    );
 bool SyncMemoryToEngine();
     bool SyncMemoryFromEngine();
     bool SyncStateToEngine();
@@ -114,6 +122,7 @@ bool SyncMemoryToEngine();
     uc_hook codeHook_ = 0;
 
     uc_hook memoryWriteHook_{};
+    uc_hook memoryInvalidHook_{};
     std::vector<uint64_t> mappedPages_;
     
     std::unordered_set<uint64_t> dirtyPages_;

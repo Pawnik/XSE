@@ -405,10 +405,20 @@ void RegisterKernelMemoryImports(
             const auto protection = static_cast<uint32_t>(call.Argument(4));
             const bool cpuWindow = attributes == 0x21 && protection == 4;
             const bool gpuWindow = attributes == 3 && protection == 0x801;
-            if (call.Argument(0) != 0 || allocationType != 0x20402000 || (!cpuWindow && !gpuWindow)) {
+            const bool graphicsAllocation =
+                allocationType == 0x20003000 &&
+                (attributes & 0x83) == 0x83 &&
+                (protection & 4) != 0;
+            if (call.Argument(0) != 0) {
                 return false;
             }
-            return call.Return(memory.ReserveGraphicsAddressSpace(call.Argument(1), gpuWindow));
+            if (allocationType == 0x20402000 && (cpuWindow || gpuWindow)) {
+                return call.Return(memory.ReserveGraphicsAddressSpace(call.Argument(1), gpuWindow));
+            }
+            if (graphicsAllocation) {
+                return call.Return(memory.AllocateGraphicsMemory(call.Argument(1)));
+            }
+            return false;
         });
 
     Register(emulator, "NtAllocateVirtualMemory",

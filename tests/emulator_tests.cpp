@@ -156,6 +156,14 @@ int TestGuestKernelImports() {
     CHECK(emulator.GetMemory().IsReserved(*cpuWindow, WindowSize));
     CHECK(emulator.GetMemory().IsReserved(*gpuWindow, WindowSize));
     CHECK(!emulator.GetMemory().IsMapped(*cpuWindow, GuestMemory::PAGE_SIZE));
+    constexpr uint64_t TitleMemorySize = 0x49400000;
+    constexpr uint64_t TitleMemoryProtection = 0x22004;
+    CHECK(emulator.GetMemory().Write(StackPointer + 0x28, std::as_bytes(std::span(&TitleMemoryProtection, 1))));
+    const auto titleMemory = invoke(
+        "xmem.dll", "XMemVirtualAlloc", 0, TitleMemorySize, 0x20003000, 0x183);
+    CHECK(titleMemory && *titleMemory == *cpuWindow);
+    CHECK(emulator.GetMemory().IsReserved(*titleMemory, TitleMemorySize));
+    CHECK(!emulator.GetMemory().IsMapped(*titleMemory, GuestMemory::PAGE_SIZE));
     constexpr uint64_t NewHandler = Exit + 32;
     const uint8_t newHandlerCode[]{0x89, 0xC8, 0xC3}; // MOV EAX, ECX; RET
     CHECK(emulator.LoadProgram(NewHandler, std::as_bytes(std::span(newHandlerCode))));

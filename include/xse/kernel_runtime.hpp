@@ -61,6 +61,7 @@ public:
 
     bool ConfigureGraphicsAddressSpace(uint32_t configuration);
     uint64_t ReserveGraphicsAddressSpace(uint64_t size, bool gpuWindow);
+    uint64_t AllocateGraphicsMemory(uint64_t size);
     void Reset() noexcept;
 
     NTSTATUS NtAllocateVirtualMemory(
@@ -109,6 +110,7 @@ private:
     uint64_t graphicsWindowSize_ = 0;
     uint64_t cpuGraphicsWindow_ = 0;
     uint64_t gpuGraphicsWindow_ = 0;
+    uint64_t cpuGraphicsOffset_ = 0;
 };
 
 class KernelRuntime {

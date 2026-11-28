@@ -72,6 +72,20 @@ CPUInterpreter::CPUInterpreter(
         return;
     }
 
+    if (uc_hook_add(
+        engine_,
+        &memoryInvalidHook_,
+        UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED,
+        reinterpret_cast<void*>(MemoryInvalidHook),
+        this,
+        1,
+        0
+    ) != UC_ERR_OK) {
+        uc_close(engine_);
+        engine_ = nullptr;
+        return;
+    }
+
     if (!SaveContext(initialContext_)) {
         initialContext_.reset();
         uc_close(engine_);
@@ -508,6 +522,25 @@ void CPUInterpreter::MemoryWriteHook(
         uc_emu_stop(self->engine_);
     }
 }StepResult CPUInterpreter::ConvertError(uc_err error) {
+
+bool CPUInterpreter::MemoryInvalidHook(
+    uc_engine*,
+    uc_mem_type,
+    uint64_t address,
+    int size,
+    int64_t,
+    void* userData
+) {
+    if (size <= 0 || !userData) {
+        return false;
+    }
+
+    auto* self = static_cast<CPUInterpreter*>(userData);
+    return self->memory_.CommitDemandPage(address) &&
+           self->SyncMemoryToEngine();
+}
+
+StepResult CPUInterpreter::ConvertError(uc_err error) {
     switch (error) {
     case UC_ERR_OK:
         return StepResult::Executed;

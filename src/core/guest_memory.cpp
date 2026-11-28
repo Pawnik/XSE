@@ -102,6 +102,58 @@ bool GuestMemory::Reserve(uint64_t address, uint64_t size) {
     return true;
 }
 
+bool GuestMemory::RegisterDemandPagedRange(
+    uint64_t address,
+    uint64_t size,
+    MemoryPermission permissions
+) {
+    if (permissions == MemoryPermission::None ||
+        !IsInsideReservation(address, size)) {
+        return false;
+    }
+
+    const uint64_t end = address + size;
+    auto next = demandPagedRanges_.lower_bound(address);
+    if (next != demandPagedRanges_.end() && next->first < end) {
+        return false;
+    }
+    if (next != demandPagedRanges_.begin()) {
+        const auto previous = std::prev(next);
+        if (previous->second.size > address - previous->first) {
+            return false;
+        }
+    }
+
+    try {
+        return demandPagedRanges_.emplace(
+            address,
+            DemandPagedRange{size, permissions}
+        ).second;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool GuestMemory::CommitDemandPage(uint64_t address) {
+    const uint64_t pageAddress = address & ~(PAGE_SIZE - 1);
+    const auto next = demandPagedRanges_.upper_bound(pageAddress);
+    if (next == demandPagedRanges_.begin()) {
+        return false;
+    }
+
+    const auto range = std::prev(next);
+    if (pageAddress - range->first >= range->second.size) {
+        return false;
+    }
+
+    const auto page = pages_.find(pageAddress / PAGE_SIZE);
+    if (page != pages_.end()) {
+        return HasPermission(page->second.permissions, range->second.permissions);
+    }
+
+    return Commit(pageAddress, PAGE_SIZE, range->second.permissions);
+}
+
 std::optional<uint64_t> GuestMemory::Allocate(
     uint64_t size,
     uint64_t alignment,
@@ -290,6 +342,12 @@ bool GuestMemory::Release(uint64_t allocationBase) {
 
     const uint64_t firstPage = allocationBase / PAGE_SIZE;
     const uint64_t pageCount = it->second.size / PAGE_SIZE;
+
+    const uint64_t allocationEnd = allocationBase + it->second.size;
+    for (auto demand = demandPagedRanges_.lower_bound(allocationBase);
+         demand != demandPagedRanges_.end() && demand->first < allocationEnd;) {
+        demand = demandPagedRanges_.erase(demand);
+    }
 
     for (uint64_t i = 0; i < pageCount; ++i) {
         pages_.erase(firstPage + i);
@@ -667,6 +725,7 @@ bool GuestMemory::CommitPage(
 void GuestMemory::Clear() noexcept {
     pages_.clear();
     reservations_.clear();
+    demandPagedRanges_.clear();
     firstRevisionAfterUnmap_ = ++nextPageVersion_;
 }
 

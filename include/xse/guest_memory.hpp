@@ -83,6 +83,13 @@ public:
 
     bool Reserve(uint64_t address, uint64_t size);
 
+    bool RegisterDemandPagedRange(
+        uint64_t address,
+        uint64_t size,
+        MemoryPermission permissions
+    );
+    bool CommitDemandPage(uint64_t address);
+
     std::optional<uint64_t> Allocate(
         uint64_t size,
         uint64_t alignment = ALLOCATION_GRANULARITY,
@@ -163,6 +170,11 @@ private:
         uint64_t size = 0;
     };
 
+    struct DemandPagedRange {
+        uint64_t size = 0;
+        MemoryPermission permissions = MemoryPermission::None;
+    };
+
     static bool IsValidPageRange(uint64_t address, uint64_t size);
     static bool IsPowerOfTwo(uint64_t value);
     static bool AlignUp(uint64_t value, uint64_t alignment, uint64_t& result);
@@ -177,6 +189,7 @@ private:
     ) const;
 
     std::map<uint64_t, Reservation> reservations_;
+    std::map<uint64_t, DemandPagedRange> demandPagedRanges_;
     std::map<uint64_t, Page> pages_;
     // Keep versions distinct when an address is released and reused between CPU runs.
     uint64_t nextPageVersion_ = 1;

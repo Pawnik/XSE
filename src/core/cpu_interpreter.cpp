@@ -1,0 +1,629 @@
+#include "xse/cpu_interpreter.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <utility>
+
+namespace xse::cpu {
+
+namespace {
+
+constexpr std::array<int, 16> GUEST_REGISTERS = {
+    UC_X86_REG_RAX,
+    UC_X86_REG_RCX,
+    UC_X86_REG_RDX,
+    UC_X86_REG_RBX,
+    UC_X86_REG_RSP,
+    UC_X86_REG_RBP,
+    UC_X86_REG_RSI,
+    UC_X86_REG_RDI,
+    UC_X86_REG_R8,
+    UC_X86_REG_R9,
+    UC_X86_REG_R10,
+    UC_X86_REG_R11,
+    UC_X86_REG_R12,
+    UC_X86_REG_R13,
+    UC_X86_REG_R14,
+    UC_X86_REG_R15
+};
+
+}
+
+CPUInterpreter::CPUInterpreter(
+    CPUState& state,
+    memory::GuestMemory& memory
+)
+: state_(state),
+  memory_(memory) {
+
+    if (uc_open(UC_ARCH_X86, UC_MODE_64, &engine_) != UC_ERR_OK) {
+        engine_ = nullptr;
+        return;
+    }
+
+    if (uc_hook_add(
+        engine_,
+        &codeHook_,
+        UC_HOOK_CODE,
+        reinterpret_cast<void*>(CodeHook),
+        this,
+        1,
+        0
+    ) != UC_ERR_OK) {
+        uc_close(engine_);
+        engine_ = nullptr;
+        return;
+    }
+
+    if (uc_hook_add(
+        engine_,
+        &memoryWriteHook_,
+        UC_HOOK_MEM_WRITE,
+        reinterpret_cast<void*>(MemoryWriteHook),
+        this,
+        1,
+        0
+    ) != UC_ERR_OK) {
+        uc_close(engine_);
+        engine_ = nullptr;
+        return;
+    }
+}
+
+CPUInterpreter::~CPUInterpreter() {
+    if (engine_) {
+        uc_close(engine_);
+        engine_ = nullptr;
+    }
+}
+
+uint32_t CPUInterpreter::ConvertPermissions(
+    memory::MemoryPermission permissions
+) {
+    uint32_t result = UC_PROT_NONE;
+
+    if (memory::HasPermission(
+        permissions, memory::MemoryPermission::Read)) {
+        result |= UC_PROT_READ;
+    }
+
+    if (memory::HasPermission(
+        permissions, memory::MemoryPermission::Write)) {
+        result |= UC_PROT_WRITE;
+    }
+
+    if (memory::HasPermission(
+        permissions, memory::MemoryPermission::Execute)) {
+        result |= UC_PROT_EXEC;
+    }
+
+    return result;
+}
+
+bool CPUInterpreter::SyncMemoryToEngine() {
+    if (!engine_) {
+        return false;
+    }
+
+    const auto pages = memory_.SnapshotPageMetadata();
+
+    std::unordered_set<uint64_t> currentPages;
+    currentPages.reserve(pages.size());
+
+    for (const auto& page : pages) {
+        currentPages.insert(page.address);
+    }
+
+    for (auto it = mappedPages_.begin(); it != mappedPages_.end();) {
+        const uint64_t address = *it;
+
+        if (!currentPages.contains(address)) {
+            if (uc_mem_unmap(
+                engine_,
+                address,
+                memory::GuestMemory::PAGE_SIZE
+            ) != UC_ERR_OK) {
+                return false;
+            }
+
+            pageVersions_.erase(address);
+            pagePermissions_.erase(address);
+            dirtyPages_.erase(address);
+            it = mappedPages_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    std::array<std::byte, memory::GuestMemory::PAGE_SIZE> buffer{};
+
+    for (const auto& page : pages) {
+        const uint64_t address = page.address;
+        const auto versionIt = pageVersions_.find(address);
+        const bool alreadyMapped = versionIt != pageVersions_.end();
+
+        if (!alreadyMapped) {
+            if (!memory_.ReadPage(address, buffer)) {
+                return false;
+            }
+
+            if (uc_mem_map(
+                engine_,
+                address,
+                memory::GuestMemory::PAGE_SIZE,
+                UC_PROT_ALL
+            ) != UC_ERR_OK) {
+                return false;
+            }
+
+            if (uc_mem_write(
+                engine_,
+                address,
+                buffer.data(),
+                buffer.size()
+            ) != UC_ERR_OK) {
+                uc_mem_unmap(
+                    engine_,
+                    address,
+                    memory::GuestMemory::PAGE_SIZE
+                );
+                return false;
+            }
+
+            if (uc_mem_protect(
+                engine_,
+                address,
+                memory::GuestMemory::PAGE_SIZE,
+                ConvertPermissions(page.permissions)
+            ) != UC_ERR_OK) {
+                uc_mem_unmap(
+                    engine_,
+                    address,
+                    memory::GuestMemory::PAGE_SIZE
+                );
+                return false;
+            }
+
+            mappedPages_.push_back(address);
+            pageVersions_.emplace(address, page.version);
+            pagePermissions_[address] = page.permissions;
+            dirtyPages_.erase(address);
+            continue;
+        }
+
+        if (versionIt->second != page.version) {
+            if (!memory_.ReadPage(address, buffer)) {
+                return false;
+            }
+
+            if (uc_mem_write(
+                engine_,
+                address,
+                buffer.data(),
+                buffer.size()
+            ) != UC_ERR_OK) {
+                return false;
+            }
+
+            versionIt->second = page.version;
+            dirtyPages_.erase(address);
+        }
+
+        const auto permissionIt = pagePermissions_.find(address);
+
+        if (permissionIt == pagePermissions_.end() ||
+            permissionIt->second != page.permissions) {
+
+            if (uc_mem_protect(
+                engine_,
+                address,
+                memory::GuestMemory::PAGE_SIZE,
+                ConvertPermissions(page.permissions)
+            ) != UC_ERR_OK) {
+                return false;
+            }
+
+            pagePermissions_[address] = page.permissions;
+        }
+    }
+
+    return true;
+}
+
+bool CPUInterpreter::SyncMemoryFromEngine() {
+    if (!engine_) {
+        return false;
+    }
+
+    if (dirtyPages_.empty()) {
+        return true;
+    }
+
+    std::array<std::byte, memory::GuestMemory::PAGE_SIZE> buffer{};
+
+    for (const uint64_t address : dirtyPages_) {
+        if (!pageVersions_.contains(address)) {
+            continue;
+        }
+
+        if (uc_mem_read(
+            engine_,
+            address,
+            buffer.data(),
+            buffer.size()
+        ) != UC_ERR_OK) {
+            return false;
+        }
+
+        if (!memory_.CommitPage(address, buffer)) {
+            return false;
+        }
+
+        const uint64_t newVersion = memory_.GetPageVersion(address);
+
+        if (newVersion == 0) {
+            return false;
+        }
+
+        pageVersions_[address] = newVersion;
+    }
+
+    dirtyPages_.clear();
+    return true;
+}
+
+bool CPUInterpreter::SyncStateToEngine() {
+    for (size_t i = 0; i < GUEST_REGISTERS.size(); ++i) {
+        uint64_t value = state_.ReadRegister(
+            static_cast<GPR>(i),
+            RegisterWidth::Qword
+        );
+
+        if (uc_reg_write(engine_, GUEST_REGISTERS[i], &value) != UC_ERR_OK) {
+            return false;
+        }
+    }
+
+    uint64_t rip = state_.GetRIP();
+
+    if (uc_reg_write(engine_, UC_X86_REG_RIP, &rip) != UC_ERR_OK) {
+        return false;
+    }
+
+    uint32_t flags = static_cast<uint32_t>(state_.GetRFLAGS());
+
+    return uc_reg_write(engine_, UC_X86_REG_EFLAGS, &flags) == UC_ERR_OK;
+}
+
+bool CPUInterpreter::SyncStateFromEngine() {
+    for (size_t i = 0; i < GUEST_REGISTERS.size(); ++i) {
+        uint64_t value = 0;
+
+        if (uc_reg_read(engine_, GUEST_REGISTERS[i], &value) != UC_ERR_OK) {
+            return false;
+        }
+
+        state_.WriteRegister(
+            static_cast<GPR>(i),
+            RegisterWidth::Qword,
+            value
+        );
+    }
+
+    uint64_t rip = 0;
+
+    if (uc_reg_read(engine_, UC_X86_REG_RIP, &rip) != UC_ERR_OK) {
+        return false;
+    }
+
+    state_.SetRIP(rip);
+
+    uint32_t flags = 0;
+
+    if (uc_reg_read(engine_, UC_X86_REG_EFLAGS, &flags) != UC_ERR_OK) {
+        return false;
+    }
+
+    state_.SetRFLAGS(flags);
+    return true;
+}
+
+void CPUInterpreter::CodeHook(
+    uc_engine* engine,
+    uint64_t address,
+    uint32_t size,
+    void* userData
+) {
+    auto* self = static_cast<CPUInterpreter*>(userData);
+    ++self->instructionsExecuted_;
+
+    const auto handler = self->importHandlers_.find(address);
+
+    if (handler != self->importHandlers_.end()) {
+        // Сначала переносим актуальное состояние Unicorn в гостевую память.
+        // Иначе последующая синхронизация затрёт изменения, сделанные API.
+        if (!self->SyncStateFromEngine() ||
+            !self->SyncMemoryFromEngine()) {
+            self->hookStopReason_ = StepResult::MemoryFault;
+            self->stopAddress_ = address;
+            self->stopSize_ = size;
+            uc_emu_stop(engine);
+            return;
+        }
+
+        bool handled = false;
+
+        try {
+            handled = handler->second(self->state_, self->memory_);
+        } catch (...) {
+            handled = false;
+        }
+
+        if (!handled) {
+            self->hookStopReason_ = StepResult::UnsupportedImport;
+            self->stopAddress_ = address;
+            self->stopSize_ = size;
+            uc_emu_stop(engine);
+            return;
+        }
+
+        // Возвращаем изменения API в Unicorn до продолжения выполнения.
+        if (!self->SyncMemoryToEngine() ||
+            !self->SyncStateToEngine()) {
+            self->hookStopReason_ = StepResult::MemoryFault;
+            self->stopAddress_ = address;
+            self->stopSize_ = size;
+            uc_emu_stop(engine);
+            return;
+        }
+
+        self->importDispatched_ = true;
+        uc_emu_stop(engine);
+        return;
+    }
+
+    if (self->importStubs_.contains(address)) {
+        self->hookStopReason_ = StepResult::UnsupportedImport;
+        self->stopAddress_ = address;
+        self->stopSize_ = size;
+        uc_emu_stop(engine);
+        return;
+    }
+
+    uint8_t opcode = 0;
+
+    if (uc_mem_read(engine, address, &opcode, sizeof(opcode)) != UC_ERR_OK) {
+        return;
+    }
+
+    if (opcode == 0xF4) {
+        self->hookStopReason_ = StepResult::Halted;
+        self->stopAddress_ = address;
+        self->stopSize_ = size;
+        uc_emu_stop(engine);
+    } else if (opcode == 0xCC) {
+        self->hookStopReason_ = StepResult::Breakpoint;
+        self->stopAddress_ = address;
+        self->stopSize_ = size;
+        uc_emu_stop(engine);
+    }
+}
+
+
+void CPUInterpreter::MemoryWriteHook(
+    uc_engine*,
+    uc_mem_type,
+    uint64_t address,
+    int size,
+    int64_t,
+    void* userData
+) {
+    if (size <= 0 || !userData) {
+        return;
+    }
+
+    auto* self = static_cast<CPUInterpreter*>(userData);
+    constexpr uint64_t pageSize = memory::GuestMemory::PAGE_SIZE;
+
+    if (address > UINT64_MAX - static_cast<uint64_t>(size - 1)) {
+        return;
+    }
+
+    const uint64_t firstPage = address & ~(pageSize - 1);
+    const uint64_t lastAddress =
+        address + static_cast<uint64_t>(size - 1);
+    const uint64_t lastPage = lastAddress & ~(pageSize - 1);
+
+    try {
+        for (uint64_t page = firstPage;; page += pageSize) {
+            self->dirtyPages_.insert(page);
+
+            if (page == lastPage ||
+                page > UINT64_MAX - pageSize) {
+                break;
+            }
+        }
+    } catch (...) {
+        self->hookStopReason_ = StepResult::MemoryFault;
+        uc_emu_stop(self->engine_);
+    }
+}StepResult CPUInterpreter::ConvertError(uc_err error) {
+    switch (error) {
+    case UC_ERR_OK:
+        return StepResult::Executed;
+
+    case UC_ERR_INSN_INVALID:
+        return StepResult::InvalidOpcode;
+
+    case UC_ERR_READ_UNMAPPED:
+    case UC_ERR_WRITE_UNMAPPED:
+    case UC_ERR_FETCH_UNMAPPED:
+    case UC_ERR_READ_PROT:
+    case UC_ERR_WRITE_PROT:
+    case UC_ERR_FETCH_PROT:
+    case UC_ERR_READ_UNALIGNED:
+    case UC_ERR_WRITE_UNALIGNED:
+    case UC_ERR_FETCH_UNALIGNED:
+        return StepResult::MemoryFault;
+
+    default:
+        return StepResult::MemoryFault;
+    }
+}
+
+void CPUInterpreter::RegisterImportApi(
+    std::string name,
+    kernel::ImportDispatcher::Handler handler
+) {
+    importDispatcher_.Register(std::move(name), std::move(handler));
+}
+
+bool CPUInterpreter::UnregisterImportApi(std::string_view name) {
+    return importDispatcher_.Unregister(name);
+}
+
+bool CPUInterpreter::RegisterNamedImport(
+    uint64_t address,
+    std::string name
+) {
+    if (name.empty() || !importDispatcher_.Contains(name)) {
+        return false;
+    }
+
+    RegisterImportHandler(
+        address,
+        [this, name = std::move(name)](
+            CPUState& state,
+            memory::GuestMemory& guestMemory
+        ) -> bool {
+            return importDispatcher_.Dispatch(name, state, guestMemory);
+        }
+    );
+
+    return true;
+}
+void CPUInterpreter::RegisterImportStub(uint64_t address) {
+    importStubs_.insert(address);
+}
+
+void CPUInterpreter::RegisterImportHandler(
+    uint64_t address,
+    ImportHandler handler
+) {
+    if (address == 0 || !handler) {
+        return;
+    }
+
+    importStubs_.erase(address);
+    importHandlers_.insert_or_assign(address, std::move(handler));
+}
+
+void CPUInterpreter::UnregisterImportHandler(uint64_t address) {
+    importHandlers_.erase(address);
+}
+
+StepResult CPUInterpreter::Step() {
+    const RunResult result = Run(1);
+
+    if (result.reason == StepResult::InstructionLimit &&
+        result.instructionsExecuted == 1) {
+        return StepResult::Executed;
+    }
+
+    return result.reason;
+}
+
+RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
+    RunResult result{};
+
+    if (!engine_ || maximumInstructions == 0) {
+        result.reason = StepResult::InstructionLimit;
+        return result;
+    }
+
+    if (!SyncMemoryToEngine() || !SyncStateToEngine()) {
+        result.reason = StepResult::MemoryFault;
+        return result;
+    }
+
+    instructionsExecuted_ = 0;
+    stopAddress_ = 0;
+    stopSize_ = 0;
+    hookStopReason_ = StepResult::Executed;
+    importDispatched_ = false;
+
+    while (instructionsExecuted_ < maximumInstructions) {
+        const uint64_t remaining =
+            maximumInstructions - instructionsExecuted_;
+
+        const size_t count = static_cast<size_t>(
+            std::min<uint64_t>(
+                remaining,
+                static_cast<uint64_t>(
+                    std::numeric_limits<size_t>::max()
+                )
+            )
+        );
+
+        const uc_err executionResult = uc_emu_start(
+            engine_,
+            state_.GetRIP(),
+            UINT64_MAX,
+            0,
+            count
+        );
+
+        if (!SyncStateFromEngine() || !SyncMemoryFromEngine()) {
+            result.reason = StepResult::MemoryFault;
+            result.instructionsExecuted = instructionsExecuted_;
+            return result;
+        }
+
+        if (hookStopReason_ == StepResult::Halted ||
+            hookStopReason_ == StepResult::Breakpoint) {
+            state_.SetRIP(stopAddress_ + stopSize_);
+            result.reason = hookStopReason_;
+            result.instructionsExecuted = instructionsExecuted_;
+            return result;
+        }
+
+        if (hookStopReason_ == StepResult::UnsupportedImport) {
+            state_.SetRIP(stopAddress_);
+            result.reason = StepResult::UnsupportedImport;
+            result.instructionsExecuted = instructionsExecuted_;
+            return result;
+        }
+
+        if (hookStopReason_ == StepResult::MemoryFault) {
+            result.reason = StepResult::MemoryFault;
+            result.instructionsExecuted = instructionsExecuted_;
+            return result;
+        }
+
+        if (executionResult != UC_ERR_OK) {
+            result.reason = ConvertError(executionResult);
+            result.instructionsExecuted = instructionsExecuted_;
+            return result;
+        }
+
+        if (importDispatched_) {
+            importDispatched_ = false;
+            continue;
+        }
+
+        result.reason = StepResult::InstructionLimit;
+        result.instructionsExecuted = instructionsExecuted_;
+        return result;
+    }
+
+    result.reason = StepResult::InstructionLimit;
+    result.instructionsExecuted = instructionsExecuted_;
+    return result;
+}
+
+}
+
+

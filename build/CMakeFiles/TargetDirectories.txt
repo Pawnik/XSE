@@ -1,0 +1,3 @@
+C:/XSE/XSE/build/CMakeFiles/XSE.dir
+C:/XSE/XSE/build/CMakeFiles/edit_cache.dir
+C:/XSE/XSE/build/CMakeFiles/rebuild_cache.dir

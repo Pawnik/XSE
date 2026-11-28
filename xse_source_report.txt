@@ -1,0 +1,2055 @@
+XSE SOURCE REPORT
+Generated: 11/28/2026 14:45:33
+Root: C:\XSE\XSE
+
+================================================================================
+FILE: CMakeLists.txt
+================================================================================
+cmake_minimum_required(VERSION 3.25)
+
+project(XSE
+    VERSION 0.1.0
+    DESCRIPTION "Xbox Series S Emulator"
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_executable(XSE
+    src/main.cpp
+    src/platform/platform.cpp
+    src/gpu/d3d12_backend.cpp
+    src/core/cpu_state.cpp
+    src/core/guest_memory.cpp
+    src/core/cpu_interpreter.cpp
+)
+
+target_include_directories(XSE PRIVATE include)
+
+target_compile_definitions(XSE PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+
+target_link_libraries(XSE PRIVATE
+    d3d12
+    dxgi
+    dxguid
+    d3dcompiler
+)
+
+if(MSVC)
+    target_compile_options(XSE PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(XSE PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+enable_testing()
+
+add_executable(XSECoreTests
+    tests/cpu_state_tests.cpp
+    src/core/cpu_state.cpp
+)
+
+target_include_directories(XSECoreTests PRIVATE include)
+
+add_test(
+    NAME CPUStateTests
+    COMMAND XSECoreTests
+)
+
+add_executable(XSEMemoryTests
+    tests/guest_memory_tests.cpp
+    src/core/guest_memory.cpp
+)
+
+target_include_directories(XSEMemoryTests PRIVATE include)
+
+add_test(
+    NAME GuestMemoryTests
+    COMMAND XSEMemoryTests
+)
+
+add_executable(XSEInterpreterTests
+    tests/cpu_interpreter_tests.cpp
+    src/core/cpu_interpreter.cpp
+    src/core/cpu_state.cpp
+    src/core/guest_memory.cpp
+)
+
+target_include_directories(XSEInterpreterTests PRIVATE include)
+
+add_test(
+    NAME CPUInterpreterTests
+    COMMAND XSEInterpreterTests
+)
+
+foreach(TestTarget XSECoreTests XSEMemoryTests XSEInterpreterTests)
+    if(MSVC)
+        target_compile_options(${TestTarget} PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(${TestTarget} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endforeach()
+
+
+================================================================================
+FILE: include\xse\cpu_state.hpp
+================================================================================
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+
+namespace xse::cpu {
+
+enum class RegisterWidth : uint8_t {
+    Byte = 8,
+    Word = 16,
+    Dword = 32,
+    Qword = 64
+};
+
+enum class GPR : uint8_t {
+    RAX = 0,
+    RCX = 1,
+    RDX = 2,
+    RBX = 3,
+    RSP = 4,
+    RBP = 5,
+    RSI = 6,
+    RDI = 7,
+    R8  = 8,
+    R9  = 9,
+    R10 = 10,
+    R11 = 11,
+    R12 = 12,
+    R13 = 13,
+    R14 = 14,
+    R15 = 15
+};
+
+class CPUState {
+public:
+    static constexpr uint64_t RESERVED_RFLAGS_BIT = 1ULL << 1;
+
+    CPUState();
+
+    void Reset();
+
+    uint64_t ReadRegister(
+        GPR reg,
+        RegisterWidth width,
+        bool highByte = false
+    ) const;
+
+    bool WriteRegister(
+        GPR reg,
+        RegisterWidth width,
+        uint64_t value,
+        bool highByte = false
+    );
+
+    uint64_t GetRIP() const;
+    void SetRIP(uint64_t value);
+
+    uint64_t GetRFLAGS() const;
+    void SetRFLAGS(uint64_t value);
+
+private:
+    std::array<uint64_t, 16> gpr_{};
+
+    uint64_t rip_ = 0;
+    uint64_t rflags_ = RESERVED_RFLAGS_BIT;
+};
+
+}
+
+
+================================================================================
+FILE: src\core\cpu_state.cpp
+================================================================================
+
+#include "xse\cpu_state.hpp"
+
+namespace xse::cpu {
+
+CPUState::CPUState() {
+    Reset();
+}
+
+void CPUState::Reset() {
+    gpr_.fill(0);
+
+    rip_ = 0;
+    rflags_ = RESERVED_RFLAGS_BIT;
+}
+
+uint64_t CPUState::ReadRegister(
+    GPR reg,
+    RegisterWidth width,
+    bool highByte
+) const {
+    const auto index = static_cast<uint8_t>(reg);
+
+    if (index >= gpr_.size()) {
+        return 0;
+    }
+
+    const uint64_t value = gpr_[index];
+
+    switch (width) {
+        case RegisterWidth::Byte:
+            return highByte
+                ? ((value >> 8) & 0xFFULL)
+                : (value & 0xFFULL);
+
+        case RegisterWidth::Word:
+            return value & 0xFFFFULL;
+
+        case RegisterWidth::Dword:
+            return value & 0xFFFFFFFFULL;
+
+        case RegisterWidth::Qword:
+            return value;
+
+        default:
+            return 0;
+    }
+}
+
+bool CPUState::WriteRegister(
+    GPR reg,
+    RegisterWidth width,
+    uint64_t value,
+    bool highByte
+) {
+    const auto index = static_cast<uint8_t>(reg);
+
+    if (index >= gpr_.size()) {
+        return false;
+    }
+
+    uint64_t& destination = gpr_[index];
+
+    switch (width) {
+        case RegisterWidth::Byte:
+            if (highByte) {
+                destination =
+                    (destination & ~0xFF00ULL) |
+                    ((value & 0xFFULL) << 8);
+            } else {
+                destination =
+                    (destination & ~0xFFULL) |
+                    (value & 0xFFULL);
+            }
+            return true;
+
+        case RegisterWidth::Word:
+            destination =
+                (destination & ~0xFFFFULL) |
+                (value & 0xFFFFULL);
+            return true;
+
+        case RegisterWidth::Dword:
+            destination = value & 0xFFFFFFFFULL;
+            return true;
+
+        case RegisterWidth::Qword:
+            destination = value;
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+uint64_t CPUState::GetRIP() const {
+    return rip_;
+}
+
+void CPUState::SetRIP(uint64_t value) {
+    rip_ = value;
+}
+
+uint64_t CPUState::GetRFLAGS() const {
+    return rflags_;
+}
+
+void CPUState::SetRFLAGS(uint64_t value) {
+    rflags_ = value | RESERVED_RFLAGS_BIT;
+}
+
+}
+
+
+================================================================================
+FILE: include\xse\guest_memory.hpp
+================================================================================
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <unordered_map>
+
+namespace xse::memory {
+
+enum class MemoryPermission : uint8_t {
+    None    = 0,
+    Read    = 1,
+    Write   = 2,
+    Execute = 4
+};
+
+constexpr MemoryPermission operator|(
+    MemoryPermission left,
+    MemoryPermission right
+) {
+    return static_cast<MemoryPermission>(
+        static_cast<uint8_t>(left) |
+        static_cast<uint8_t>(right)
+    );
+}
+
+constexpr MemoryPermission operator&(
+    MemoryPermission left,
+    MemoryPermission right
+) {
+    return static_cast<MemoryPermission>(
+        static_cast<uint8_t>(left) &
+        static_cast<uint8_t>(right)
+    );
+}
+
+constexpr bool HasPermission(
+    MemoryPermission permissions,
+    MemoryPermission requested
+) {
+    return (permissions & requested) == requested;
+}
+
+class GuestMemory {
+public:
+    static constexpr uint64_t PAGE_SIZE = 4096;
+
+    GuestMemory() = default;
+
+    GuestMemory(const GuestMemory&) = delete;
+    GuestMemory& operator=(const GuestMemory&) = delete;
+
+    bool Map(
+        uint64_t address,
+        uint64_t size,
+        MemoryPermission permissions
+    );
+
+    bool Unmap(uint64_t address, uint64_t size);
+
+    bool Protect(
+        uint64_t address,
+        uint64_t size,
+        MemoryPermission permissions
+    );
+
+    bool IsMapped(
+        uint64_t address,
+        uint64_t size,
+        MemoryPermission required = MemoryPermission::Read
+    ) const;
+
+    bool Read(
+        uint64_t address,
+        std::span<std::byte> output
+    ) const;
+
+    bool Write(
+        uint64_t address,
+        std::span<const std::byte> input
+    );
+
+    bool Fetch(
+        uint64_t address,
+        std::span<std::byte> output
+    ) const;
+
+    uint64_t GetMappedPageCount() const;
+
+private:
+    struct Page {
+        std::array<std::byte, PAGE_SIZE> bytes{};
+        MemoryPermission permissions = MemoryPermission::None;
+    };
+
+    static bool IsValidPageRange(
+        uint64_t address,
+        uint64_t size
+    );
+
+    bool ReadInternal(
+        uint64_t address,
+        std::span<std::byte> output,
+        MemoryPermission required
+    ) const;
+
+    std::unordered_map<uint64_t, Page> pages_;
+};
+
+}
+
+
+================================================================================
+FILE: src\core\guest_memory.cpp
+================================================================================
+#include "xse/guest_memory.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace xse::memory {
+
+bool GuestMemory::IsValidPageRange(
+    uint64_t address,
+    uint64_t size
+) {
+    if (size == 0) {
+        return false;
+    }
+
+    if ((address % PAGE_SIZE) != 0) {
+        return false;
+    }
+
+    if ((size % PAGE_SIZE) != 0) {
+        return false;
+    }
+
+    if (size - 1 > std::numeric_limits<uint64_t>::max() - address) {
+        return false;
+    }
+
+    return true;
+}
+
+bool GuestMemory::Map(
+    uint64_t address,
+    uint64_t size,
+    MemoryPermission permissions
+) {
+    if (!IsValidPageRange(address, size)) {
+        return false;
+    }
+
+    if (permissions == MemoryPermission::None) {
+        return false;
+    }
+
+    const uint64_t firstPage = address / PAGE_SIZE;
+    const uint64_t pageCount = size / PAGE_SIZE;
+
+    if (pageCount - 1 >
+        std::numeric_limits<uint64_t>::max() - firstPage) {
+        return false;
+    }
+
+    // Reject overlapping mappings before allocating anything.
+    for (uint64_t i = 0; i < pageCount; ++i) {
+        if (pages_.contains(firstPage + i)) {
+            return false;
+        }
+    }
+
+    // If allocation fails, roll back every page inserted here.
+    try {
+        for (uint64_t i = 0; i < pageCount; ++i) {
+            Page page{};
+            page.permissions = permissions;
+
+            pages_.emplace(firstPage + i, std::move(page));
+        }
+    }
+    catch (...) {
+        for (uint64_t i = 0; i < pageCount; ++i) {
+            pages_.erase(firstPage + i);
+        }
+
+        return false;
+    }
+
+    return true;
+}
+
+bool GuestMemory::Unmap(
+    uint64_t address,
+    uint64_t size
+) {
+    if (!IsValidPageRange(address, size)) {
+        return false;
+    }
+
+    const uint64_t firstPage = address / PAGE_SIZE;
+    const uint64_t pageCount = size / PAGE_SIZE;
+
+    // Verify the complete range before changing anything.
+    for (uint64_t i = 0; i < pageCount; ++i) {
+        if (!pages_.contains(firstPage + i)) {
+            return false;
+        }
+    }
+
+    for (uint64_t i = 0; i < pageCount; ++i) {
+        pages_.erase(firstPage + i);
+    }
+
+    return true;
+}
+
+bool GuestMemory::Protect(
+    uint64_t address,
+    uint64_t size,
+    MemoryPermission permissions
+) {
+    if (!IsValidPageRange(address, size)) {
+        return false;
+    }
+
+    if (permissions == MemoryPermission::None) {
+        return false;
+    }
+
+    const uint64_t firstPage = address / PAGE_SIZE;
+    const uint64_t pageCount = size / PAGE_SIZE;
+
+    for (uint64_t i = 0; i < pageCount; ++i) {
+        if (!pages_.contains(firstPage + i)) {
+            return false;
+        }
+    }
+
+    for (uint64_t i = 0; i < pageCount; ++i) {
+        pages_.at(firstPage + i).permissions = permissions;
+    }
+
+    return true;
+}
+
+bool GuestMemory::IsMapped(
+    uint64_t address,
+    uint64_t size,
+    MemoryPermission required
+) const {
+    if (size == 0) {
+        return true;
+    }
+
+    if (size - 1 >
+        std::numeric_limits<uint64_t>::max() - address) {
+        return false;
+    }
+
+    const uint64_t lastAddress = address + size - 1;
+
+    const uint64_t firstPage = address / PAGE_SIZE;
+    const uint64_t lastPage = lastAddress / PAGE_SIZE;
+
+    for (uint64_t pageNumber = firstPage;; ++pageNumber) {
+        const auto iterator = pages_.find(pageNumber);
+
+        if (iterator == pages_.end()) {
+            return false;
+        }
+
+        if (!HasPermission(iterator->second.permissions, required)) {
+            return false;
+        }
+
+        if (pageNumber == lastPage) {
+            break;
+        }
+    }
+
+    return true;
+}
+
+bool GuestMemory::ReadInternal(
+    uint64_t address,
+    std::span<std::byte> output,
+    MemoryPermission required
+) const {
+    if (output.empty()) {
+        return true;
+    }
+
+    if (!IsMapped(address, output.size(), required)) {
+        return false;
+    }
+
+    size_t copied = 0;
+
+    while (copied < output.size()) {
+        const uint64_t currentAddress =
+            address + static_cast<uint64_t>(copied);
+
+        const uint64_t pageNumber = currentAddress / PAGE_SIZE;
+
+        const size_t pageOffset = static_cast<size_t>(
+            currentAddress % PAGE_SIZE
+        );
+
+        const size_t chunkSize = std::min(
+            static_cast<size_t>(PAGE_SIZE) - pageOffset,
+            output.size() - copied
+        );
+
+        const Page& page = pages_.at(pageNumber);
+
+        std::copy_n(
+            page.bytes.data() + pageOffset,
+            chunkSize,
+            output.data() + copied
+        );
+
+        copied += chunkSize;
+    }
+
+    return true;
+}
+
+bool GuestMemory::Read(
+    uint64_t address,
+    std::span<std::byte> output
+) const {
+    return ReadInternal(
+        address,
+        output,
+        MemoryPermission::Read
+    );
+}
+
+bool GuestMemory::Fetch(
+    uint64_t address,
+    std::span<std::byte> output
+) const {
+    return ReadInternal(
+        address,
+        output,
+        MemoryPermission::Execute
+    );
+}
+
+bool GuestMemory::Write(
+    uint64_t address,
+    std::span<const std::byte> input
+) {
+    if (input.empty()) {
+        return true;
+    }
+
+    // Validate the entire range before modifying any byte.
+    if (!IsMapped(address, input.size(), MemoryPermission::Write)) {
+        return false;
+    }
+
+    size_t copied = 0;
+
+    while (copied < input.size()) {
+        const uint64_t currentAddress =
+            address + static_cast<uint64_t>(copied);
+
+        const uint64_t pageNumber = currentAddress / PAGE_SIZE;
+
+        const size_t pageOffset = static_cast<size_t>(
+            currentAddress % PAGE_SIZE
+        );
+
+        const size_t chunkSize = std::min(
+            static_cast<size_t>(PAGE_SIZE) - pageOffset,
+            input.size() - copied
+        );
+
+        Page& page = pages_.at(pageNumber);
+
+        std::copy_n(
+            input.data() + copied,
+            chunkSize,
+            page.bytes.data() + pageOffset
+        );
+
+        copied += chunkSize;
+    }
+
+    return true;
+}
+
+uint64_t GuestMemory::GetMappedPageCount() const {
+    return static_cast<uint64_t>(pages_.size());
+}
+
+}
+
+
+================================================================================
+FILE: include\xse\cpu_interpreter.hpp
+================================================================================
+#pragma once
+
+#include "xse/cpu_state.hpp"
+#include "xse/guest_memory.hpp"
+
+#include <cstdint>
+
+namespace xse::cpu {
+
+enum class StepResult {
+    Executed,
+    Halted,
+    Breakpoint,
+    InvalidOpcode,
+    MemoryFault,
+    AddressOverflow,
+    InstructionLimit
+};
+
+struct RunResult {
+    StepResult reason = StepResult::Executed;
+    uint64_t instructionsExecuted = 0;
+};
+
+class CPUInterpreter {
+public:
+    CPUInterpreter(
+        CPUState& state,
+        memory::GuestMemory& memory
+    );
+
+    StepResult Step();
+
+    RunResult Run(uint64_t maximumInstructions);
+
+private:
+    bool FetchByte(uint64_t& cursor, uint8_t& value);
+
+    bool FetchValue(
+        uint64_t& cursor,
+        uint64_t& value,
+        unsigned byteCount
+    );
+
+    bool DecodeMemoryAddress(
+        uint64_t& cursor,
+        uint8_t modrm,
+        uint8_t rex,
+        uint64_t& address
+    );
+
+    static bool AddSignedDisplacement(
+        uint64_t base,
+        int64_t displacement,
+        uint64_t& result
+    );
+
+    void UpdateAddFlags(
+        uint64_t left,
+        uint64_t right,
+        uint64_t result,
+        unsigned width
+    );
+
+    CPUState& state_;
+    memory::GuestMemory& memory_;
+};
+
+}
+
+================================================================================
+FILE: src\core\cpu_interpreter.cpp
+================================================================================
+#include "xse/cpu_interpreter.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+namespace xse::cpu {
+
+namespace {
+
+constexpr uint64_t FLAG_CF = 1ULL << 0;
+constexpr uint64_t FLAG_PF = 1ULL << 2;
+constexpr uint64_t FLAG_AF = 1ULL << 4;
+constexpr uint64_t FLAG_ZF = 1ULL << 6;
+constexpr uint64_t FLAG_SF = 1ULL << 7;
+constexpr uint64_t FLAG_OF = 1ULL << 11;
+
+constexpr uint64_t ARITHMETIC_FLAGS =
+    FLAG_CF | FLAG_PF | FLAG_AF |
+    FLAG_ZF | FLAG_SF | FLAG_OF;
+
+bool HasEvenParity(uint8_t value) {
+    unsigned ones = 0;
+
+    for (unsigned i = 0; i < 8; ++i) {
+        ones += (value >> i) & 1U;
+    }
+
+    return (ones % 2U) == 0;
+}
+
+uint64_t ReadLittleEndian(
+    const std::array<std::byte, 8>& bytes,
+    unsigned count
+) {
+    uint64_t value = 0;
+
+    for (unsigned i = 0; i < count; ++i) {
+        value |=
+            static_cast<uint64_t>(
+                std::to_integer<uint8_t>(bytes[i])
+            ) << (i * 8);
+    }
+
+    return value;
+}
+
+void WriteLittleEndian(
+    uint64_t value,
+    std::array<std::byte, 8>& bytes,
+    unsigned count
+) {
+    for (unsigned i = 0; i < count; ++i) {
+        bytes[i] = static_cast<std::byte>(
+            (value >> (i * 8)) & 0xFFULL
+        );
+    }
+}
+
+}
+
+CPUInterpreter::CPUInterpreter(
+    CPUState& state,
+    memory::GuestMemory& memory
+)
+    : state_(state),
+      memory_(memory) {
+}
+
+bool CPUInterpreter::FetchByte(
+    uint64_t& cursor,
+    uint8_t& value
+) {
+    std::array<std::byte, 1> data{};
+
+    if (!memory_.Fetch(cursor, data)) {
+        return false;
+    }
+
+    value = std::to_integer<uint8_t>(data[0]);
+
+    if (cursor == std::numeric_limits<uint64_t>::max()) {
+        return false;
+    }
+
+    ++cursor;
+    return true;
+}
+
+bool CPUInterpreter::FetchValue(
+    uint64_t& cursor,
+    uint64_t& value,
+    unsigned byteCount
+) {
+    if (byteCount == 0 || byteCount > 8) {
+        return false;
+    }
+
+    value = 0;
+
+    for (unsigned i = 0; i < byteCount; ++i) {
+        uint8_t byte = 0;
+
+        if (!FetchByte(cursor, byte)) {
+            return false;
+        }
+
+        value |= static_cast<uint64_t>(byte) << (i * 8);
+    }
+
+    return true;
+}
+
+bool CPUInterpreter::AddSignedDisplacement(
+    uint64_t base,
+    int64_t displacement,
+    uint64_t& result
+) {
+    // x86-64 effective-address arithmetic wraps modulo 2^64.
+    result = base + static_cast<uint64_t>(displacement);
+    return true;
+}
+
+bool CPUInterpreter::DecodeMemoryAddress(
+    uint64_t& cursor,
+    uint8_t modrm,
+    uint8_t rex,
+    uint64_t& address
+) {
+    const uint8_t mod = (modrm >> 6) & 0x03;
+    const uint8_t rm = modrm & 0x07;
+
+    if (mod == 3) {
+        return false;
+    }
+
+    const uint8_t rexB = rex & 0x01;
+    const uint8_t rexX = (rex >> 1) & 0x01;
+
+    uint64_t base = 0;
+    uint64_t index = 0;
+    uint64_t scale = 1;
+
+    int64_t displacement = 0;
+
+    bool ripRelative = false;
+
+    if (rm == 4) {
+        // SIB byte.
+        uint8_t sib = 0;
+
+        if (!FetchByte(cursor, sib)) {
+            return false;
+        }
+
+        const uint8_t scaleBits = (sib >> 6) & 0x03;
+        const uint8_t indexField = (sib >> 3) & 0x07;
+        const uint8_t baseField = sib & 0x07;
+
+        scale = 1ULL << scaleBits;
+
+        // Index field 4 means no index unless REX.X extends it to R12.
+        if (indexField != 4 || rexX != 0) {
+            const uint8_t indexRegister =
+                indexField | (rexX << 3);
+
+            index = state_.ReadRegister(
+                static_cast<GPR>(indexRegister),
+                RegisterWidth::Qword
+            );
+        }
+
+        // mod=00, base=101 means no base register.
+        if (mod == 0 && baseField == 5) {
+            uint64_t raw = 0;
+
+            if (!FetchValue(cursor, raw, 4)) {
+                return false;
+            }
+
+            displacement = static_cast<int32_t>(
+                static_cast<uint32_t>(raw)
+            );
+        } else {
+            const uint8_t baseRegister =
+                baseField | (rexB << 3);
+
+            base = state_.ReadRegister(
+                static_cast<GPR>(baseRegister),
+                RegisterWidth::Qword
+            );
+        }
+    }
+    else if (mod == 0 && rm == 5) {
+        // RIP-relative addressing.
+        uint64_t raw = 0;
+
+        if (!FetchValue(cursor, raw, 4)) {
+            return false;
+        }
+
+        displacement = static_cast<int32_t>(
+            static_cast<uint32_t>(raw)
+        );
+
+        ripRelative = true;
+    }
+    else {
+        const uint8_t baseRegister = rm | (rexB << 3);
+
+        base = state_.ReadRegister(
+            static_cast<GPR>(baseRegister),
+            RegisterWidth::Qword
+        );
+    }
+
+    // Additional displacement for mod=01 or mod=10.
+    if (mod == 1) {
+        uint64_t raw = 0;
+
+        if (!FetchValue(cursor, raw, 1)) {
+            return false;
+        }
+
+        displacement += static_cast<int8_t>(raw);
+    }
+    else if (mod == 2) {
+        uint64_t raw = 0;
+
+        if (!FetchValue(cursor, raw, 4)) {
+            return false;
+        }
+
+        displacement += static_cast<int32_t>(
+            static_cast<uint32_t>(raw)
+        );
+    }
+
+    if (ripRelative) {
+        base = cursor;
+    }
+
+    address =
+        base +
+        index * scale +
+        static_cast<uint64_t>(displacement);
+
+    return true;
+}
+
+void CPUInterpreter::UpdateAddFlags(
+    uint64_t left,
+    uint64_t right,
+    uint64_t result,
+    unsigned width
+) {
+    const uint64_t mask =
+        width == 32
+            ? 0xFFFFFFFFULL
+            : std::numeric_limits<uint64_t>::max();
+
+    const uint64_t signBit =
+        width == 32
+            ? 0x80000000ULL
+            : 0x8000000000000000ULL;
+
+    left &= mask;
+    right &= mask;
+    result &= mask;
+
+    uint64_t flags = state_.GetRFLAGS() & ~ARITHMETIC_FLAGS;
+
+    if (width == 32) {
+        if (left + right > mask) {
+            flags |= FLAG_CF;
+        }
+    } else {
+        if (result < left) {
+            flags |= FLAG_CF;
+        }
+    }
+
+    if (((left ^ right ^ result) & 0x10ULL) != 0) {
+        flags |= FLAG_AF;
+    }
+
+    if (result == 0) {
+        flags |= FLAG_ZF;
+    }
+
+    if ((result & signBit) != 0) {
+        flags |= FLAG_SF;
+    }
+
+    if (((~(left ^ right) & (left ^ result)) & signBit) != 0) {
+        flags |= FLAG_OF;
+    }
+
+    if (HasEvenParity(static_cast<uint8_t>(result))) {
+        flags |= FLAG_PF;
+    }
+
+    state_.SetRFLAGS(flags);
+}
+
+StepResult CPUInterpreter::Step() {
+    uint64_t cursor = state_.GetRIP();
+
+    uint8_t firstByte = 0;
+
+    if (!FetchByte(cursor, firstByte)) {
+        return StepResult::MemoryFault;
+    }
+
+    uint8_t rex = 0;
+    uint8_t opcode = firstByte;
+
+    if (firstByte >= 0x40 && firstByte <= 0x4F) {
+        rex = firstByte;
+
+        if (!FetchByte(cursor, opcode)) {
+            return StepResult::MemoryFault;
+        }
+
+        // Multiple REX prefixes are not supported yet.
+        if (opcode >= 0x40 && opcode <= 0x4F) {
+            return StepResult::InvalidOpcode;
+        }
+    }
+
+    if (opcode == 0x90) {
+        state_.SetRIP(cursor);
+        return StepResult::Executed;
+    }
+
+    if (opcode == 0xF4) {
+        state_.SetRIP(cursor);
+        return StepResult::Halted;
+    }
+
+    if (opcode == 0xCC) {
+        state_.SetRIP(cursor);
+        return StepResult::Breakpoint;
+    }
+
+    // MOV r32/r64, immediate.
+    if (opcode >= 0xB8 && opcode <= 0xBF) {
+        const uint8_t registerIndex =
+            static_cast<uint8_t>(
+                (opcode - 0xB8) | ((rex & 0x01) ? 8 : 0)
+            );
+
+        const bool wide = (rex & 0x08) != 0;
+        const unsigned immediateSize = wide ? 8 : 4;
+
+        uint64_t immediate = 0;
+
+        if (!FetchValue(cursor, immediate, immediateSize)) {
+            return StepResult::MemoryFault;
+        }
+
+        if (!state_.WriteRegister(
+            static_cast<GPR>(registerIndex),
+            wide ? RegisterWidth::Qword : RegisterWidth::Dword,
+            immediate
+        )) {
+            return StepResult::InvalidOpcode;
+        }
+
+        state_.SetRIP(cursor);
+        return StepResult::Executed;
+    }
+
+    // ADD EAX/RAX, imm32.
+    if (opcode == 0x05) {
+        const bool wide = (rex & 0x08) != 0;
+
+        uint64_t immediate = 0;
+
+        if (!FetchValue(cursor, immediate, 4)) {
+            return StepResult::MemoryFault;
+        }
+
+        const uint64_t left = state_.ReadRegister(
+            GPR::RAX,
+            wide ? RegisterWidth::Qword : RegisterWidth::Dword
+        );
+
+        uint64_t right = static_cast<uint32_t>(immediate);
+
+        if (wide && (right & 0x80000000ULL)) {
+            right |= 0xFFFFFFFF00000000ULL;
+        }
+
+        const uint64_t result = left + right;
+
+        if (!state_.WriteRegister(
+            GPR::RAX,
+            wide ? RegisterWidth::Qword : RegisterWidth::Dword,
+            result
+        )) {
+            return StepResult::InvalidOpcode;
+        }
+
+        UpdateAddFlags(left, right, result, wide ? 64 : 32);
+
+        state_.SetRIP(cursor);
+        return StepResult::Executed;
+    }
+
+    // MOV r/m32,r32 and MOV r/m64,r64.
+    // MOV r32,r/m32 and MOV r64,r/m64.
+    if (opcode == 0x89 || opcode == 0x8B) {
+        uint8_t modrm = 0;
+
+        if (!FetchByte(cursor, modrm)) {
+            return StepResult::MemoryFault;
+        }
+
+        const uint8_t mod = (modrm >> 6) & 0x03;
+
+        const uint8_t rexR = (rex >> 2) & 0x01;
+        const uint8_t rexB = rex & 0x01;
+
+        const uint8_t regIndex =
+            ((modrm >> 3) & 0x07) | (rexR << 3);
+
+        const uint8_t rmIndex =
+            (modrm & 0x07) | (rexB << 3);
+
+        const bool wide = (rex & 0x08) != 0;
+
+        const RegisterWidth width =
+            wide ? RegisterWidth::Qword : RegisterWidth::Dword;
+
+        const unsigned byteCount = wide ? 8 : 4;
+
+        // Register-to-register form.
+        if (mod == 3) {
+            if (opcode == 0x89) {
+                const uint64_t value = state_.ReadRegister(
+                    static_cast<GPR>(regIndex),
+                    width
+                );
+
+                if (!state_.WriteRegister(
+                    static_cast<GPR>(rmIndex),
+                    width,
+                    value
+                )) {
+                    return StepResult::InvalidOpcode;
+                }
+            } else {
+                const uint64_t value = state_.ReadRegister(
+                    static_cast<GPR>(rmIndex),
+                    width
+                );
+
+                if (!state_.WriteRegister(
+                    static_cast<GPR>(regIndex),
+                    width,
+                    value
+                )) {
+                    return StepResult::InvalidOpcode;
+                }
+            }
+
+            state_.SetRIP(cursor);
+            return StepResult::Executed;
+        }
+
+        // Memory operand form.
+        uint64_t address = 0;
+
+        if (!DecodeMemoryAddress(cursor, modrm, rex, address)) {
+            return StepResult::MemoryFault;
+        }
+
+        std::array<std::byte, 8> data{};
+
+        if (opcode == 0x89) {
+            const uint64_t value = state_.ReadRegister(
+                static_cast<GPR>(regIndex),
+                width
+            );
+
+            WriteLittleEndian(value, data, byteCount);
+
+            if (!memory_.Write(
+                address,
+                std::span<const std::byte>(data.data(), byteCount)
+            )) {
+                return StepResult::MemoryFault;
+            }
+        } else {
+            if (!memory_.Read(
+                address,
+                std::span<std::byte>(data.data(), byteCount)
+            )) {
+                return StepResult::MemoryFault;
+            }
+
+            const uint64_t value = ReadLittleEndian(data, byteCount);
+
+            if (!state_.WriteRegister(
+                static_cast<GPR>(regIndex),
+                width,
+                value
+            )) {
+                return StepResult::InvalidOpcode;
+            }
+        }
+
+        state_.SetRIP(cursor);
+        return StepResult::Executed;
+    }
+
+    // JMP rel8.
+    if (opcode == 0xEB) {
+        uint64_t rawDisplacement = 0;
+
+        if (!FetchValue(cursor, rawDisplacement, 1)) {
+            return StepResult::MemoryFault;
+        }
+
+        const int64_t displacement =
+            static_cast<int8_t>(rawDisplacement);
+
+        uint64_t destination = 0;
+
+        AddSignedDisplacement(cursor, displacement, destination);
+
+        state_.SetRIP(destination);
+        return StepResult::Executed;
+    }
+
+    // JMP rel32.
+    if (opcode == 0xE9) {
+        uint64_t rawDisplacement = 0;
+
+        if (!FetchValue(cursor, rawDisplacement, 4)) {
+            return StepResult::MemoryFault;
+        }
+
+        const int64_t displacement =
+            static_cast<int32_t>(rawDisplacement);
+
+        uint64_t destination = 0;
+
+        AddSignedDisplacement(cursor, displacement, destination);
+
+        state_.SetRIP(destination);
+        return StepResult::Executed;
+    }
+
+    return StepResult::InvalidOpcode;
+}
+
+RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
+    RunResult result{};
+
+    for (uint64_t i = 0; i < maximumInstructions; ++i) {
+        const StepResult stepResult = Step();
+
+        if (stepResult == StepResult::Executed) {
+            ++result.instructionsExecuted;
+            continue;
+        }
+
+        if (stepResult == StepResult::Halted ||
+            stepResult == StepResult::Breakpoint) {
+            ++result.instructionsExecuted;
+        }
+
+        result.reason = stepResult;
+        return result;
+    }
+
+    result.reason = StepResult::InstructionLimit;
+    return result;
+}
+
+}
+
+================================================================================
+FILE: tests\cpu_state_tests.cpp
+================================================================================
+#include "xse/cpu_state.hpp"
+
+#include <cstdint>
+#include <iostream>
+
+using namespace xse::cpu;
+
+#define CHECK(condition)                                      \
+    do {                                                      \
+        if (!(condition)) {                                   \
+            std::cerr << "FAILED: " << #condition             \
+                      << " at line " << __LINE__ << '\n';     \
+            return 1;                                         \
+        }                                                     \
+    } while (false)
+
+int main() {
+    CPUState cpu;
+
+    CHECK(cpu.GetRIP() == 0);
+    CHECK(cpu.GetRFLAGS() == 2);
+
+    CHECK(cpu.WriteRegister(
+        GPR::RAX,
+        RegisterWidth::Qword,
+        0x1122334455667788ULL
+    ));
+
+    CHECK(cpu.ReadRegister(
+        GPR::RAX,
+        RegisterWidth::Qword
+    ) == 0x1122334455667788ULL);
+
+    // 32-bit writes zero-extend.
+    CHECK(cpu.WriteRegister(
+        GPR::RAX,
+        RegisterWidth::Dword,
+        0xAABBCCDD
+    ));
+
+    CHECK(cpu.ReadRegister(
+        GPR::RAX,
+        RegisterWidth::Qword
+    ) == 0xAABBCCDDULL);
+
+    // 16-bit writes preserve upper bits.
+    CHECK(cpu.WriteRegister(
+        GPR::RAX,
+        RegisterWidth::Qword,
+        0x1122334455667788ULL
+    ));
+
+    CHECK(cpu.WriteRegister(
+        GPR::RAX,
+        RegisterWidth::Word,
+        0xABCD
+    ));
+
+    CHECK(cpu.ReadRegister(
+        GPR::RAX,
+        RegisterWidth::Qword
+    ) == 0x112233445566ABCDULL);
+
+    // AH access.
+    CHECK(cpu.WriteRegister(
+        GPR::RAX,
+        RegisterWidth::Byte,
+        0xEF,
+        true
+    ));
+
+    CHECK(cpu.ReadRegister(
+        GPR::RAX,
+        RegisterWidth::Byte,
+        true
+    ) == 0xEF);
+
+    CHECK(cpu.ReadRegister(
+        GPR::RAX,
+        RegisterWidth::Qword
+    ) == 0x112233445566EFCDULL);
+
+    // Extended registers.
+    CHECK(cpu.WriteRegister(
+        GPR::R15,
+        RegisterWidth::Qword,
+        0xDEADBEEF12345678ULL
+    ));
+
+    CHECK(cpu.ReadRegister(
+        GPR::R15,
+        RegisterWidth::Qword
+    ) == 0xDEADBEEF12345678ULL);
+
+    cpu.SetRIP(0x140000000ULL);
+    CHECK(cpu.GetRIP() == 0x140000000ULL);
+
+    cpu.SetRFLAGS(0);
+    CHECK(cpu.GetRFLAGS() == 2);
+
+    cpu.Reset();
+
+    CHECK(cpu.GetRIP() == 0);
+    CHECK(cpu.GetRFLAGS() == 2);
+
+    CHECK(cpu.ReadRegister(
+        GPR::RAX,
+        RegisterWidth::Qword
+    ) == 0);
+
+    std::cout << "All CPU State tests passed.\n";
+    return 0;
+}
+
+
+================================================================================
+FILE: tests\guest_memory_tests.cpp
+================================================================================
+#include "xse/guest_memory.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+
+using namespace xse::memory;
+
+#define CHECK(condition)                                      \
+    do {                                                      \
+        if (!(condition)) {                                   \
+            std::cerr << "FAILED: " << #condition             \
+                      << " at line " << __LINE__ << '\n';     \
+            return 1;                                         \
+        }                                                     \
+    } while (false)
+
+int main() {
+    GuestMemory memory;
+
+    constexpr uint64_t Base = 0x10000;
+    constexpr uint64_t Page = GuestMemory::PAGE_SIZE;
+
+    // Map two pages.
+    CHECK(memory.Map(
+        Base,
+        Page * 2,
+        MemoryPermission::Read | MemoryPermission::Write
+    ));
+
+    CHECK(memory.GetMappedPageCount() == 2);
+
+    // Overlapping mapping must fail.
+    CHECK(!memory.Map(
+        Base,
+        Page,
+        MemoryPermission::Read
+    ));
+
+    // Unaligned mapping must fail.
+    CHECK(!memory.Map(
+        Base + 1,
+        Page,
+        MemoryPermission::Read
+    ));
+
+    // Write data across a page boundary.
+    std::array<std::byte, 8> source{
+        std::byte{0x10},
+        std::byte{0x20},
+        std::byte{0x30},
+        std::byte{0x40},
+        std::byte{0x50},
+        std::byte{0x60},
+        std::byte{0x70},
+        std::byte{0x80}
+    };
+
+    const uint64_t crossPageAddress = Base + Page - 4;
+
+    CHECK(memory.Write(crossPageAddress, source));
+
+    std::array<std::byte, 8> destination{};
+
+    CHECK(memory.Read(crossPageAddress, destination));
+    CHECK(destination == source);
+
+    // Execute permission is initially absent.
+    std::array<std::byte, 4> instruction{};
+
+    CHECK(!memory.Fetch(Base, instruction));
+
+    // Add execute permission.
+    CHECK(memory.Protect(
+        Base,
+        Page * 2,
+        MemoryPermission::Read |
+        MemoryPermission::Write |
+        MemoryPermission::Execute
+    ));
+
+    CHECK(memory.Fetch(Base, instruction));
+
+    // Remove write permission.
+    CHECK(memory.Protect(
+        Base,
+        Page * 2,
+        MemoryPermission::Read |
+        MemoryPermission::Execute
+    ));
+
+    CHECK(!memory.Write(crossPageAddress, source));
+
+    // Failed cross-page write must not partially modify memory.
+    CHECK(memory.Protect(
+        Base,
+        Page,
+        MemoryPermission::Read | MemoryPermission::Write
+    ));
+
+    CHECK(memory.Protect(
+        Base + Page,
+        Page,
+        MemoryPermission::Read
+    ));
+
+    std::array<std::byte, 8> before{};
+    CHECK(memory.Read(crossPageAddress, before));
+
+    std::array<std::byte, 8> replacement{
+        std::byte{1},
+        std::byte{2},
+        std::byte{3},
+        std::byte{4},
+        std::byte{5},
+        std::byte{6},
+        std::byte{7},
+        std::byte{8}
+    };
+
+    CHECK(!memory.Write(crossPageAddress, replacement));
+
+    std::array<std::byte, 8> after{};
+    CHECK(memory.Read(crossPageAddress, after));
+    CHECK(after == before);
+
+    // Unmapped memory must reject access.
+    CHECK(!memory.Read(0x900000, destination));
+
+    // Address overflow must be rejected.
+    CHECK(!memory.IsMapped(
+        std::numeric_limits<uint64_t>::max() - 2,
+        8
+    ));
+
+    // Unmap.
+    CHECK(memory.Unmap(Base, Page * 2));
+    CHECK(memory.GetMappedPageCount() == 0);
+    CHECK(!memory.Read(Base, destination));
+
+    std::cout << "All Guest Memory tests passed.\n";
+    return 0;
+}
+
+
+================================================================================
+FILE: tests\cpu_interpreter_tests.cpp
+================================================================================
+#include "xse/cpu_interpreter.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+
+using namespace xse::cpu;
+using namespace xse::memory;
+
+#define CHECK(condition)                                      \
+    do {                                                      \
+        if (!(condition)) {                                   \
+            std::cerr << "FAILED: " << #condition             \
+                      << " at line " << __LINE__ << '\n';     \
+            return 1;                                         \
+        }                                                     \
+    } while (false)
+
+int main() {
+    constexpr uint64_t BASE = 0x10000;
+    constexpr uint64_t PAGE = GuestMemory::PAGE_SIZE;
+
+    GuestMemory memory;
+
+    CHECK(memory.Map(
+        BASE,
+        PAGE,
+        MemoryPermission::Read |
+        MemoryPermission::Write |
+        MemoryPermission::Execute
+    ));
+
+    CPUState state;
+    state.SetRIP(BASE);
+
+    CPUInterpreter cpu(state, memory);
+
+    // --------------------------------------------------------
+    // Original interpreter tests.
+    // --------------------------------------------------------
+
+    const std::array<std::byte, 28> basicProgram{
+        std::byte{0x48}, std::byte{0xB8},
+        std::byte{0x88}, std::byte{0x77},
+        std::byte{0x66}, std::byte{0x55},
+        std::byte{0x44}, std::byte{0x33},
+        std::byte{0x22}, std::byte{0x11},
+
+        std::byte{0xB8},
+        std::byte{0x05}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+
+        std::byte{0x05},
+        std::byte{0x03}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+
+        std::byte{0xEB}, std::byte{0x05},
+
+        std::byte{0xB8},
+        std::byte{0xFF}, std::byte{0xFF},
+        std::byte{0xFF}, std::byte{0xFF},
+
+        std::byte{0xF4}
+    };
+
+    CHECK(memory.Write(BASE, basicProgram));
+
+    state.SetRIP(BASE);
+
+    const RunResult basicResult = cpu.Run(100);
+
+    CHECK(basicResult.reason == StepResult::Halted);
+    CHECK(basicResult.instructionsExecuted == 5);
+    CHECK(state.ReadRegister(GPR::RAX, RegisterWidth::Qword) == 8);
+    CHECK(state.GetRIP() == BASE + 28);
+
+    // --------------------------------------------------------
+    // Arithmetic flags.
+    // --------------------------------------------------------
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    const std::array<std::byte, 11> arithmeticProgram{
+        std::byte{0xB8},
+        std::byte{0xFF}, std::byte{0xFF},
+        std::byte{0xFF}, std::byte{0xFF},
+
+        std::byte{0x05},
+        std::byte{0x01}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+
+        std::byte{0xF4}
+    };
+
+    CHECK(memory.Write(BASE, arithmeticProgram));
+
+    const RunResult arithmeticResult = cpu.Run(10);
+
+    CHECK(arithmeticResult.reason == StepResult::Halted);
+    CHECK(state.ReadRegister(GPR::RAX, RegisterWidth::Qword) == 0);
+
+    const uint64_t flags = state.GetRFLAGS();
+
+    CHECK((flags & (1ULL << 0)) != 0);
+    CHECK((flags & (1ULL << 2)) != 0);
+    CHECK((flags & (1ULL << 4)) != 0);
+    CHECK((flags & (1ULL << 6)) != 0);
+
+    // --------------------------------------------------------
+    // MOV [RAX], EBX and MOV ECX, [RAX].
+    // --------------------------------------------------------
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    const std::array<std::byte, 15> memoryProgram{
+        // MOV EAX, 0x10300
+        std::byte{0xB8},
+        std::byte{0x00}, std::byte{0x03},
+        std::byte{0x01}, std::byte{0x00},
+
+        // MOV EBX, 0x12345678
+        std::byte{0xBB},
+        std::byte{0x78}, std::byte{0x56},
+        std::byte{0x34}, std::byte{0x12},
+
+        // MOV [RAX], EBX
+        std::byte{0x89}, std::byte{0x18},
+
+        // MOV ECX, [RAX]
+        std::byte{0x8B}, std::byte{0x08},
+
+        // HLT
+        std::byte{0xF4}
+    };
+
+    CHECK(memory.Write(BASE, memoryProgram));
+
+    const RunResult memoryResult = cpu.Run(20);
+
+    CHECK(memoryResult.reason == StepResult::Halted);
+
+    CHECK(state.ReadRegister(
+        GPR::RCX,
+        RegisterWidth::Dword
+    ) == 0x12345678ULL);
+
+    std::array<std::byte, 4> memoryCheck{};
+
+    CHECK(memory.Read(BASE + 0x300, memoryCheck));
+
+    CHECK(std::to_integer<uint8_t>(memoryCheck[0]) == 0x78);
+    CHECK(std::to_integer<uint8_t>(memoryCheck[1]) == 0x56);
+    CHECK(std::to_integer<uint8_t>(memoryCheck[2]) == 0x34);
+    CHECK(std::to_integer<uint8_t>(memoryCheck[3]) == 0x12);
+
+    // --------------------------------------------------------
+    // SIB: [RAX + RCX*4 + 8].
+    // --------------------------------------------------------
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    const std::array<std::byte, 24> sibProgram{
+        // MOV EAX, 0x10200
+        std::byte{0xB8},
+        std::byte{0x00}, std::byte{0x02},
+        std::byte{0x01}, std::byte{0x00},
+
+        // MOV ECX, 2
+        std::byte{0xB9},
+        std::byte{0x02}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+
+        // MOV EBX, 0xAABBCCDD
+        std::byte{0xBB},
+        std::byte{0xDD}, std::byte{0xCC},
+        std::byte{0xBB}, std::byte{0xAA},
+
+        // MOV [RAX + RCX*4 + 8], EBX
+        std::byte{0x89}, std::byte{0x5C},
+        std::byte{0x88}, std::byte{0x08},
+
+        // MOV EDX, [RAX + RCX*4 + 8]
+        std::byte{0x8B}, std::byte{0x54},
+        std::byte{0x88}, std::byte{0x08},
+
+        std::byte{0xF4}
+    };
+
+    CHECK(memory.Write(BASE, sibProgram));
+
+    const RunResult sibResult = cpu.Run(20);
+
+    CHECK(sibResult.reason == StepResult::Halted);
+
+    CHECK(state.ReadRegister(
+        GPR::RDX,
+        RegisterWidth::Dword
+    ) == 0xAABBCCDDULL);
+
+    // Target: BASE + 0x200 + 2*4 + 8 = BASE + 0x210.
+    std::array<std::byte, 4> sibCheck{};
+
+    CHECK(memory.Read(BASE + 0x210, sibCheck));
+
+    CHECK(std::to_integer<uint8_t>(sibCheck[0]) == 0xDD);
+    CHECK(std::to_integer<uint8_t>(sibCheck[1]) == 0xCC);
+    CHECK(std::to_integer<uint8_t>(sibCheck[2]) == 0xBB);
+    CHECK(std::to_integer<uint8_t>(sibCheck[3]) == 0xAA);
+
+    // --------------------------------------------------------
+    // REX.W: 64-bit memory store and load.
+    // --------------------------------------------------------
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    const std::array<std::byte, 27> qwordProgram{
+        // MOV RAX, 0x10380
+        std::byte{0x48}, std::byte{0xB8},
+        std::byte{0x80}, std::byte{0x03},
+        std::byte{0x01}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+
+        // MOV RCX, 0x1122334455667788
+        std::byte{0x48}, std::byte{0xB9},
+        std::byte{0x88}, std::byte{0x77},
+        std::byte{0x66}, std::byte{0x55},
+        std::byte{0x44}, std::byte{0x33},
+        std::byte{0x22}, std::byte{0x11},
+
+        // MOV [RAX], RCX
+        std::byte{0x48}, std::byte{0x89}, std::byte{0x08},
+
+        // MOV RDX, [RAX]
+        std::byte{0x48}, std::byte{0x8B}, std::byte{0x10},
+
+        std::byte{0xF4}
+    };
+
+    CHECK(memory.Write(BASE, qwordProgram));
+
+    const RunResult qwordResult = cpu.Run(20);
+
+    CHECK(qwordResult.reason == StepResult::Halted);
+
+    CHECK(state.ReadRegister(
+        GPR::RDX,
+        RegisterWidth::Qword
+    ) == 0x1122334455667788ULL);
+
+    // --------------------------------------------------------
+    // RIP-relative addressing.
+    // --------------------------------------------------------
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    const std::array<std::byte, 7> ripProgram{
+        // MOV EAX, [RIP + 0x2FA]
+        std::byte{0x8B}, std::byte{0x05},
+        std::byte{0xFA}, std::byte{0x02},
+        std::byte{0x00}, std::byte{0x00},
+
+        std::byte{0xF4}
+    };
+
+    CHECK(memory.Write(BASE, ripProgram));
+
+    const std::array<std::byte, 4> ripData{
+        std::byte{0xEF},
+        std::byte{0xBE},
+        std::byte{0xAD},
+        std::byte{0xDE}
+    };
+
+    CHECK(memory.Write(BASE + 0x300, ripData));
+
+    const RunResult ripResult = cpu.Run(10);
+
+    CHECK(ripResult.reason == StepResult::Halted);
+
+    CHECK(state.ReadRegister(
+        GPR::RAX,
+        RegisterWidth::Dword
+    ) == 0xDEADBEEFULL);
+
+    // --------------------------------------------------------
+    // Extended registers through REX.R and REX.B.
+    // MOV [R8], R9D; MOV R10D, [R8].
+    // --------------------------------------------------------
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    const std::array<std::byte, 16> extendedProgram{
+        // MOV R8D, 0x103A0
+        std::byte{0x41}, std::byte{0xB8},
+        std::byte{0xA0}, std::byte{0x03},
+        std::byte{0x01}, std::byte{0x00},
+
+        // MOV R9D, 0xCAFEBABE
+        std::byte{0x41}, std::byte{0xB9},
+        std::byte{0xBE}, std::byte{0xBA},
+        std::byte{0xFE}, std::byte{0xCA},
+
+        // MOV [R8], R9D
+        std::byte{0x45}, std::byte{0x89}, std::byte{0x08},
+
+        // HLT
+        std::byte{0xF4}
+    };
+
+    CHECK(memory.Write(BASE, extendedProgram));
+
+    const RunResult extendedResult = cpu.Run(20);
+
+    CHECK(extendedResult.reason == StepResult::Halted);
+
+    // --------------------------------------------------------
+    // Memory access fault must not advance RIP.
+    // --------------------------------------------------------
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    const std::array<std::byte, 2> faultProgram{
+        std::byte{0x8B},
+        std::byte{0x08}
+    };
+
+    CHECK(memory.Write(BASE, faultProgram));
+
+    CHECK(state.WriteRegister(
+        GPR::RAX,
+        RegisterWidth::Qword,
+        0x20000
+    ));
+
+    CHECK(cpu.Step() == StepResult::MemoryFault);
+    CHECK(state.GetRIP() == BASE);
+
+    // --------------------------------------------------------
+    // Execute permission fault.
+    // --------------------------------------------------------
+
+    CHECK(memory.Protect(
+        BASE,
+        PAGE,
+        MemoryPermission::Read | MemoryPermission::Write
+    ));
+
+    state.SetRIP(BASE);
+
+    CHECK(cpu.Step() == StepResult::MemoryFault);
+    CHECK(state.GetRIP() == BASE);
+
+    CHECK(memory.Protect(
+        BASE,
+        PAGE,
+        MemoryPermission::Read |
+        MemoryPermission::Write |
+        MemoryPermission::Execute
+    ));
+
+    // --------------------------------------------------------
+    // Invalid opcode.
+    // --------------------------------------------------------
+
+    const std::array<std::byte, 1> invalidProgram{
+        std::byte{0xFF}
+    };
+
+    CHECK(memory.Write(BASE, invalidProgram));
+
+    state.SetRIP(BASE);
+
+    CHECK(cpu.Step() == StepResult::InvalidOpcode);
+    CHECK(state.GetRIP() == BASE);
+
+    // --------------------------------------------------------
+    // INT3.
+    // --------------------------------------------------------
+
+    const std::array<std::byte, 1> breakpointProgram{
+        std::byte{0xCC}
+    };
+
+    CHECK(memory.Write(BASE, breakpointProgram));
+
+    state.SetRIP(BASE);
+
+    CHECK(cpu.Step() == StepResult::Breakpoint);
+    CHECK(state.GetRIP() == BASE + 1);
+
+    // --------------------------------------------------------
+    // Instruction budget.
+    // --------------------------------------------------------
+
+    const std::array<std::byte, 2> nopProgram{
+        std::byte{0x90},
+        std::byte{0x90}
+    };
+
+    CHECK(memory.Write(BASE, nopProgram));
+
+    state.SetRIP(BASE);
+
+    const RunResult budgetResult = cpu.Run(1);
+
+    CHECK(budgetResult.reason == StepResult::InstructionLimit);
+    CHECK(budgetResult.instructionsExecuted == 1);
+    CHECK(state.GetRIP() == BASE + 1);
+
+    const RunResult zeroBudgetResult = cpu.Run(0);
+
+    CHECK(zeroBudgetResult.reason == StepResult::InstructionLimit);
+    CHECK(zeroBudgetResult.instructionsExecuted == 0);
+
+    std::cout << "All CPU Decoder v2 tests passed.\n";
+    return 0;
+}

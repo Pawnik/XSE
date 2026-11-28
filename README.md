@@ -1,230 +1,185 @@
-# XSE — Xbox Series S Emulator
+# XSE — Xbox Series X|S Emulator
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Development-5%25-orange?style=for-the-badge" alt="Development progress: 15%">
-  <img src="https://img.shields.io/badge/Version-0.2.0-blue?style=for-the-badge" alt="Version 0.2.0">
-  <img src="https://img.shields.io/badge/Language-C%2B%2B20-00599C?style=for-the-badge" alt="C++20">
-  <img src="https://img.shields.io/badge/Platform-Windows-0078D4?style=for-the-badge" alt="Windows">
-</p>
+**XSE** is an experimental Xbox Series X|S emulation project focused on executing Xbox game binaries in a Windows environment.
 
 > **Overall estimated progress: 15%.**
->
-> XSE is an experimental Xbox Series S emulation project. Its core infrastructure is under active development, but it cannot yet be considered a playable Xbox emulator. No commercial game compatibility is currently claimed.
 
----
+The project is in an early development stage. Its current focus is guest CPU execution, executable loading, kernel services, memory management, and the foundations of Xbox graphics support.
 
-## What is XSE?
+> **Development status:** Experimental — not ready for general game compatibility.
 
-**XSE (Xbox Series Emulator)** is an independent project aiming to build an emulator for Xbox Series S.
+## Current Development Status
 
-The long-term goal is to create a system capable of loading Xbox executable files, reproducing the console's runtime environment, handling system services, managing memory and threads, and eventually translating graphics workloads to Windows.
-
-This is a long-term research and engineering project. The current focus is on building the underlying infrastructure rather than pretending that incomplete components already provide full console compatibility.
-
-**Repository:** [github.com/Pawnik/XSE](https://github.com/Pawnik/XSE)
-
-## Current development status
-
-The project has moved beyond an empty emulator skeleton. Several important subsystems have already been implemented and connected.
-
-| Subsystem | Current state |
+| Component | Status |
 |---|---|
-| PE executable loader | Initial implementation |
-| Guest memory management | Implemented foundation |
-| CPU execution | Unicorn-based interpreter integration |
+| AMD64 PE32+ executable loading | Implemented foundation |
+| Guest CPU execution | Unicorn-based interpreter |
+| AVX instruction support | Partial VEX/AVX implementation |
+| Guest virtual memory | Implemented |
+| Memory synchronization | Incremental page tracking |
 | Kernel runtime | Initial implementation |
-| Kernel objects and threads | Initial implementation |
-| Import dispatcher | Initial implementation |
-| Module manager | Initial implementation |
-| Guest library runtime | Initial implementation |
-| Guest heap and synchronization | Initial implementation |
-| XVD container reader | Initial implementation |
-| XVD cryptographic support | Initial implementation |
+| Kernel imports | Expanding |
+| Guest threads and synchronization | Initial implementation |
+| CRT environment | Initial implementation |
+| XVD container parsing | Initial implementation |
+| XVD AES-XTS decryption | Implemented foundation |
 | MSIXVC manifest parsing | Initial implementation |
-| NTFS and XVC reading | Under development |
-| Direct3D 12 backend | Basic rendering foundation |
-| Xbox graphics emulation | Not implemented |
-| Full system compatibility | Not implemented |
+| GPU virtual address reservation | Initial implementation |
+| GPU resource mapping | Not complete |
+| Direct3D 12 translation | Not complete |
+| Xbox GPU emulation | Not implemented |
 | Commercial game compatibility | Not established |
 
-*These labels describe the current codebase, not independently verified compatibility levels.*
+## Implemented Features
 
-## Architecture
+### CPU Execution
 
-XSE is written primarily in **C++20** and uses a modular architecture.
+- AMD64 guest instruction execution through Unicorn Engine.
+- Guest CPU state management.
+- Guest memory synchronization.
+- Import dispatching and execution hooks.
+- Initial VEX/AVX instruction handling, including selected move, XOR, and vector-state instructions.
+- Guest execution limits and yield handling.
 
-### CPU and execution
+AVX support is partial. Full AVX, AVX2, and other required instruction sets are not yet implemented.
 
-- CPU state management.
-- Guest memory access.
-- Instruction execution through Unicorn Engine.
-- Execution hooks and context handling.
-- Guest executable entry-point support.
-- Import resolution and dispatch.
+### Executable Loading
 
-### Kernel and system runtime
+- AMD64 PE32+ image parsing.
+- Section loading and memory layout.
+- Relocation processing.
+- Import and export handling.
+- Runtime function metadata.
+- Guest executable entry-point execution.
+- Initial guest library loading and unloading.
 
-- Kernel runtime foundation.
-- Kernel object management.
-- Guest thread infrastructure.
+### Memory Management
+
+- Guest virtual memory reservations.
+- Memory allocation, commitment, decommitment, and release.
+- Memory protection management.
+- Page-level revision tracking.
+- Incremental synchronization between guest memory and the CPU execution engine.
+
+### Kernel and Runtime
+
+Initial implementations of:
+
+- Kernel memory services.
+- Kernel object and handle management.
+- Guest thread management.
 - Synchronization primitives.
-- Guest environment and CRT support.
-- Module loading and unloading.
+- Guest process termination.
+- CRT environment and error handling.
+- Selected Windows-compatible imports.
+- Initial registry compatibility.
 
-### Executable and storage support
+Some system calls and environment values are currently simplified or implemented as compatibility placeholders.
 
-- AMD64 PE32+ executable loading foundation.
-- Section mapping and relocation handling.
-- Import and export processing.
-- XVD container parsing.
-- XVD cryptographic routines.
+### GPU Virtual Memory
+
+The project now includes initial support for the graphics virtual address space.
+
+Implemented foundations:
+
+- `D3D12ConfigureVirtualMemoryX` import handling.
+- Graphics address-space configuration.
+- Separate CPU and GPU virtual address reservations.
+- `XMemVirtualAlloc` handling for supported graphics allocation parameters.
+- Initial memory-window management.
+
+**Important:** Virtual address reservation does not equal GPU memory emulation. Resource mapping, GPU page management, synchronization, command processing, and Direct3D 12 translation remain unfinished.
+
+### Xbox Storage and Packages
+
+Initial implementations include:
+
+- XVD container header parsing.
+- XVD metadata inspection.
+- AES-XTS decryption foundation.
 - MSIXVC manifest parsing.
-- NTFS and XVC storage components.
 
-### Graphics
+These components still require broader compatibility testing against retail game packages.
 
-The project currently contains an initial Direct3D 12 backend.
+## Development Diagnostics
 
-This is an important starting point, but it is **not yet an Xbox GPU emulator**. A complete graphics implementation will require substantially more work, including command processing, resource management, synchronization, shader translation and compatibility with the Xbox graphics environment.
+XSE includes a `--trace-pe` mode for inspecting executable loading and import resolution.
 
-## Technology
+It is intended to help identify missing imports and determine where guest execution encounters unsupported functionality.
 
-| Technology | Purpose |
-|---|---|
-| C++20 | Main programming language |
-| CMake | Build configuration |
-| Unicorn Engine | CPU execution foundation |
-| Direct3D 12 | Windows graphics backend |
-| Windows API | Platform integration |
-| BCrypt | Cryptographic primitives |
+## Build Requirements
 
-## Building from source
+- Windows 10/11 x64
+- C++20-compatible compiler
+- CMake
+- Ninja
+- Unicorn Engine
+- Windows SDK with Direct3D 12 headers
 
-### Requirements
+The current CMake configuration expects Unicorn Engine to be available through the MSYS2 UCRT64 environment.
 
-- Windows 10 or Windows 11, x64.
-- CMake 3.25 or newer.
-- C++20-compatible compiler.
-- Unicorn Engine development files.
-- Windows SDK with Direct3D 12 headers and libraries.
-- Ninja or another supported CMake generator.
-
-### Build
-
-Clone the repository:
+## Building
 
 ```powershell
 git clone https://github.com/Pawnik/XSE.git
 cd XSE
-```
 
-Configure the project:
-
-```powershell
 cmake -S . -B build -G Ninja
-```
-
-Build:
-
-```powershell
 cmake --build build --config Release
-```
 
-Run tests:
-
-```powershell
 ctest --test-dir build --output-on-failure
 ```
 
-### Unicorn configuration
+If Unicorn Engine is installed in a different location, the CMake dependency configuration may need adjustment.
 
-The current CMake configuration uses these default MSYS2 UCRT64 paths:
+## Project Roadmap
 
-```text
-C:/msys64/ucrt64/include
-C:/msys64/ucrt64/lib/libunicorn.dll.a
-```
+### CPU and Execution
+- Expand AVX and AVX2 instruction coverage.
+- Improve guest exception handling.
+- Improve CPU execution performance.
+- Expand guest ABI compatibility.
 
-If Unicorn is installed elsewhere, configure its paths explicitly:
+### Kernel and System Services
+- Implement additional Xbox kernel imports.
+- Improve thread and synchronization behavior.
+- Expand CRT and runtime compatibility.
+- Improve guest process and module management.
 
-```powershell
-cmake -S . -B build -G Ninja `
-  -DUNICORN_INCLUDE_DIR="C:/path/to/unicorn/include" `
-  -DUNICORN_LIBRARY="C:/path/to/unicorn/lib/libunicorn.dll.a"
-```
+### Graphics
+- Complete GPU virtual address management.
+- Implement CPU/GPU resource mapping.
+- Implement GPU memory synchronization.
+- Expand Direct3D 12 compatibility.
+- Develop GPU command translation and execution.
 
-The Unicorn runtime DLL must also be available when running the executable.
+### Storage
+- Improve XVD and MSIXVC compatibility.
+- Expand package metadata and dependency handling.
+- Validate encrypted container handling against known test vectors.
 
-## Development roadmap
+### Compatibility
+- Improve diagnostics and execution tracing.
+- Expand automated tests.
+- Validate behavior against real Xbox game binaries.
+- Progress toward the first successfully rendered game.
 
-The project is being developed in stages. The following roadmap describes the intended engineering direction, not a promise of compatibility or completion dates.
+## Current Limitations
 
-- [x] Establish the C++20 and CMake project structure.
-- [x] Implement the initial guest memory infrastructure.
-- [x] Integrate Unicorn Engine.
-- [x] Build the initial PE loading infrastructure.
-- [x] Establish kernel runtime and object-management foundations.
-- [x] Implement initial module and import management.
-- [x] Add guest heap, library and thread infrastructure.
-- [x] Add initial XVD and MSIXVC support.
-- [x] Establish a basic Direct3D 12 backend.
-- [ ] Improve PE loading correctness and validation.
-- [ ] Expand CPU execution and exception handling.
-- [ ] Implement more Xbox kernel functionality.
-- [ ] Improve guest process and thread lifecycle management.
-- [ ] Expand filesystem and storage compatibility.
-- [ ] Develop Xbox graphics command processing.
-- [ ] Implement shader translation and resource handling.
-- [ ] Establish a reproducible system boot process.
-- [ ] Reach the first successful Xbox game execution.
-- [ ] Expand compatibility through systematic testing.
+XSE is not currently a general-purpose Xbox emulator.
 
-## Project philosophy
+In particular:
 
-XSE is being developed as an actual emulator, not as a mock interface or a collection of disconnected demonstrations.
+- Reaching a game's executable entry point does not mean the game is playable.
+- Executing guest instructions does not establish full CPU compatibility.
+- Reserving GPU virtual address ranges does not provide functional GPU execution.
+- The current Direct3D 12 backend is not a complete Xbox graphics implementation.
+- Retail Xbox Series X|S game compatibility has not been demonstrated.
 
-The priorities are:
+## License
 
-1. **Correctness first** — implemented components must behave predictably.
-2. **Modular architecture** — subsystems should be independently maintainable.
-3. **Real implementations** — avoid replacing unfinished functionality with fake success states.
-4. **Incremental compatibility** — build toward real executable and system support.
-5. **Testing** — validate individual components before relying on them in a complete system.
+See the repository's license file for licensing terms.
 
-## Important limitations
+XSE is an independent research and development project and is not affiliated with, endorsed by, or sponsored by Microsoft.
 
-XSE is currently experimental.
-
-- It does not currently promise that Xbox Series S games will boot.
-- A working PE loader does not automatically mean Xbox executable compatibility.
-- Unicorn integration is an execution foundation, not a complete Xbox CPU implementation.
-- The current Direct3D 12 backend does not reproduce the Xbox GPU.
-- XVD parsing does not imply complete support for every Xbox storage format.
-- System libraries, kernel APIs and console services still require extensive implementation.
-
-**The 5% progress figure is a rough estimate of the overall emulator project, not a measured percentage of source code completed.** Emulator compatibility depends on many interconnected systems, and progress in one subsystem does not translate directly into playable games.
-
-## Contributing
-
-XSE is an ongoing engineering project. Suggestions, bug reports, architectural discussions and code contributions are welcome.
-
-When reporting a problem, include:
-
-- The exact build configuration.
-- Compiler and CMake versions.
-- The complete error message or crash log.
-- Steps required to reproduce the issue.
-
-## Disclaimer
-
-XSE is an independent research and development project. It is not affiliated with, endorsed by, or associated with Microsoft or Xbox.
-
-This repository does not include Xbox firmware, copyrighted games, proprietary SDK files or other proprietary Microsoft assets.
-
-All trademarks belong to their respective owners.
-
----
-
-<p align="center">
-  <b>XSE — Building an Xbox emulator, one subsystem at a time.</b>
-</p>
+Xbox, Xbox Series X|S, and Direct3D are trademarks of Microsoft Corporation.

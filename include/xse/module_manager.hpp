@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace xse::loader {
 
@@ -87,8 +88,10 @@ private:
     ModuleProvider provider_;
     std::vector<LoadedModule> modules_;
     uint64_t nextLoadOrder_ = 1;
-    uint64_t nextImportThunk_ = 0x70000000ull;
+    uint64_t nextImportThunk_ = 0x0000700000000000ull;
     std::unordered_map<std::string, uint64_t> importThunks_;
+    std::unordered_set<uint64_t> mappedImportThunkPages_;
 };
 
 }
+

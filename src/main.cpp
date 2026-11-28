@@ -1,6 +1,44 @@
-﻿#include "xse\platform.hpp"
+#include "xse\platform.hpp"
+#ifdef Yield
+#undef Yield
+#endif
+#ifdef STATUS_SUCCESS
+#undef STATUS_SUCCESS
+#endif
+#ifdef STATUS_UNSUCCESSFUL
+#undef STATUS_UNSUCCESSFUL
+#endif
+#ifdef STATUS_INVALID_PARAMETER
+#undef STATUS_INVALID_PARAMETER
+#endif
+#ifdef STATUS_CONFLICTING_ADDRESSES
+#undef STATUS_CONFLICTING_ADDRESSES
+#endif
+#ifdef STATUS_NO_MEMORY
+#undef STATUS_NO_MEMORY
+#endif
+#ifdef STATUS_MEMORY_NOT_ALLOCATED
+#undef STATUS_MEMORY_NOT_ALLOCATED
+#endif
+#ifdef STATUS_ACCESS_VIOLATION
+#undef STATUS_ACCESS_VIOLATION
+#endif
+#ifdef STATUS_NOT_IMPLEMENTED
+#undef STATUS_NOT_IMPLEMENTED
+#endif
+#ifdef STATUS_TIMEOUT
+#undef STATUS_TIMEOUT
+#endif
+#ifdef STATUS_INVALID_HANDLE
+#undef STATUS_INVALID_HANDLE
+#endif
+#ifdef STATUS_ACCESS_DENIED
+#undef STATUS_ACCESS_DENIED
+#endif
 #include "xse\d3d12_backend.hpp"
-
+#include "xse/emulator.hpp"
+
+#include "xse/pe_loader.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -464,7 +502,200 @@ int InspectPE(const std::filesystem::path& path) {
 
 }
 
+int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
+    auto ReadFile = [](const std::filesystem::path& file)
+        -> std::optional<std::vector<std::byte>> {
+        std::ifstream input(file, std::ios::binary | std::ios::ate);
+        if (!input) return std::nullopt;
+
+        const auto length = input.tellg();
+        if (length <= 0 ||
+            static_cast<uint64_t>(length) > 512ull * 1024 * 1024) {
+            return std::nullopt;
+        }
+
+        std::vector<std::byte> bytes(static_cast<size_t>(length));
+        input.seekg(0);
+
+        if (!input.read(
+            reinterpret_cast<char*>(bytes.data()),
+            static_cast<std::streamsize>(bytes.size()))) {
+            return std::nullopt;
+        }
+
+        return bytes;
+    };
+
+    const auto image = ReadFile(path);
+    if (!image) {
+        std::cerr << "Cannot read executable: " << path.string() << '\n';
+        return 1;
+    }
+
+    xse::Emulator emulator;
+
+    const std::filesystem::path moduleDirectory =
+        path.has_parent_path() ? path.parent_path()
+                               : std::filesystem::current_path();
+
+    emulator.SetModuleProvider(
+        [moduleDirectory, ReadFile](std::string_view name)
+            -> std::optional<std::vector<std::byte>> {
+            if (name.empty() ||
+                name.find_first_of("/\\:") != std::string_view::npos) {
+                return std::nullopt;
+            }
+
+            return ReadFile(moduleDirectory / std::string(name));
+        }
+    );
+
+    std::cout << "Loading PE: " << path.filename().string() << '\n';
+
+    const auto loaded = emulator.LoadExecutable(
+        path.filename().string(),
+        *image
+    );
+
+    if (!loaded.success) {
+        std::cerr << "PE load failed: " << loaded.error << '\n';
+        return 2;
+    }
+
+    if (loaded.isDll || loaded.entryPoint == 0) {
+        std::cerr << "The supplied PE is not an executable image.\n";
+        return 2;
+    }
+
+    constexpr uint64_t StackBase = 0x00007FFF00000000ull;
+    constexpr uint64_t StackSize = 0x00100000ull;
+    constexpr uint64_t ReturnTrap = 0x00007FFEFFFFF000ull;
+
+    using xse::memory::MemoryPermission;
+
+    if (!emulator.MapMemory(
+            StackBase,
+            StackSize,
+            MemoryPermission::Read | MemoryPermission::Write)) {
+        std::cerr << "Guest stack allocation failed.\n";
+        return 3;
+    }
+
+    if (!emulator.MapMemory(
+            ReturnTrap,
+            0x1000,
+            MemoryPermission::Read |
+            MemoryPermission::Write |
+            MemoryPermission::Execute)) {
+        std::cerr << "Guest return-trap allocation failed.\n";
+        return 3;
+    }
+
+    const std::byte haltOpcode{0xF4};
+    if (!emulator.LoadProgram(
+            ReturnTrap,
+            std::span<const std::byte>(&haltOpcode, 1))) {
+        std::cerr << "Cannot initialize guest return trap.\n";
+        return 3;
+    }
+
+    if (!emulator.GetMemory().Protect(
+            ReturnTrap,
+            0x1000,
+            MemoryPermission::Read | MemoryPermission::Execute)) {
+        std::cerr << "Cannot protect guest return trap.\n";
+        return 3;
+    }
+
+    const uint64_t stackPointer = StackBase + StackSize - 8;
+    const std::array<std::byte, 8> returnAddress = {
+        static_cast<std::byte>(ReturnTrap & 0xFF),
+        static_cast<std::byte>((ReturnTrap >> 8) & 0xFF),
+        static_cast<std::byte>((ReturnTrap >> 16) & 0xFF),
+        static_cast<std::byte>((ReturnTrap >> 24) & 0xFF),
+        static_cast<std::byte>((ReturnTrap >> 32) & 0xFF),
+        static_cast<std::byte>((ReturnTrap >> 40) & 0xFF),
+        static_cast<std::byte>((ReturnTrap >> 48) & 0xFF),
+        static_cast<std::byte>((ReturnTrap >> 56) & 0xFF)
+    };
+
+    if (!emulator.GetMemory().Write(stackPointer, returnAddress)) {
+        std::cerr << "Cannot initialize guest stack.\n";
+        return 3;
+    }
+
+    auto& cpu = emulator.GetCPUState();
+    cpu.WriteRegister(xse::cpu::GPR::RSP,
+                      xse::cpu::RegisterWidth::Qword,
+                      stackPointer);
+    cpu.WriteRegister(xse::cpu::GPR::RCX,
+                      xse::cpu::RegisterWidth::Qword, 0);
+    cpu.WriteRegister(xse::cpu::GPR::RDX,
+                      xse::cpu::RegisterWidth::Qword, 0);
+    cpu.WriteRegister(xse::cpu::GPR::R8,
+                      xse::cpu::RegisterWidth::Qword, 0);
+    cpu.WriteRegister(xse::cpu::GPR::R9,
+                      xse::cpu::RegisterWidth::Qword, 0);
+    cpu.SetRFLAGS(0x202);
+
+    std::cout << "Image base: 0x" << std::hex << loaded.imageBase
+              << "\nEntry point: 0x" << loaded.entryPoint
+              << "\nStack: 0x" << stackPointer
+              << std::dec << "\nExecuting...\n";
+
+    const xse::cpu::RunResult result = emulator.Run(instructionLimit);
+
+    std::cout << "Execution stopped.\n"
+              << "Instructions: " << result.instructionsExecuted << '\n';
+
+    switch (result.reason) {
+    case xse::cpu::StepResult::Halted:
+        std::cout << "Result: guest executable returned or halted.\n";
+        return 0;
+    case xse::cpu::StepResult::InstructionLimit:
+        std::cout << "Result: instruction limit reached.\n";
+        return 4;
+    case xse::cpu::StepResult::UnsupportedImport:
+        std::cerr << "Result: unsupported imported API.\n";
+        return 5;
+    case xse::cpu::StepResult::InvalidOpcode:
+        std::cerr << "Result: invalid instruction.\n";
+        return 6;
+    case xse::cpu::StepResult::MemoryFault:
+        std::cerr << "Result: guest memory fault.\n";
+        return 7;
+    case xse::cpu::StepResult::Breakpoint:
+        std::cout << "Result: guest breakpoint.\n";
+        return 0;
+    default:
+        std::cerr << "Result: execution stopped unexpectedly.\n";
+        return 8;
+    }
+}
 int main(int argc, char** argv) {
+    if (argc >= 3 && std::string(argv[1]) == "--run-pe") {
+        uint64_t limit = 100000000ull;
+
+        if (argc >= 4) {
+            try {
+                limit = std::stoull(argv[3]);
+            } catch (...) {
+                std::cerr << "Invalid instruction limit.\n";
+                return 1;
+            }
+        }
+
+        if (limit == 0) {
+            std::cerr << "Instruction limit must be positive.\n";
+            return 1;
+        }
+
+        return RunPE(std::filesystem::path(argv[2]), limit);
+    }
+
+    if (argc == 3 && std::string(argv[1]) == "--inspect") {
+        return InspectPE(std::filesystem::path(argv[2]));
+    }
     if (argc == 3 && std::string(argv[1]) == "--inspect") {
         return InspectPE(std::filesystem::path(argv[2]));
     }
@@ -506,3 +737,4 @@ int main(int argc, char** argv) {
         }
     });
 }
+

@@ -63,6 +63,9 @@ public:
     void SetEntryPoint(uint64_t address);
     cpu::RunResult Run(uint64_t instructionLimit);
     void RegisterImportStub(uint64_t address);
+    void UnregisterImportHandler(uint64_t address) {
+        interpreter_.UnregisterImportHandler(address);
+    }
 
     cpu::CPUState& GetCPUState();
     const cpu::CPUState& GetCPUState() const;
@@ -92,6 +95,7 @@ cpu::CPUInterpreter interpreter_;
 };
 
 }
+
 
 
 

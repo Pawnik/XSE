@@ -207,6 +207,11 @@ void RegisterGuestCRT(Emulator& emulator) {
     };
     Register(emulator, "abort", abort);
     Register(emulator, "terminate", abort);
+    Register(emulator, "_seh_filter_dll", [](GuestCallContext& call) {
+        // The DLL filter checks C++ exceptions. Those have no CRT signal mapping.
+        constexpr uint32_t ContinueSearch = 0;
+        return call.Return(ContinueSearch);
+    });
     Register(emulator, "_exit", [&emulator](GuestCallContext& call) {
         emulator.RequestProcessExit(static_cast<uint32_t>(call.Argument(0)));
         return true;
@@ -299,6 +304,36 @@ void RegisterGuestCRT(Emulator& emulator) {
             return c.ReturnStatus(-1);
 
         return c.Return(value.size());
+    });
+
+    const auto compareIgnoreCase = [&emulator](GuestCallContext& c, uint64_t count) {
+        const auto left = c.Argument(0);
+        const auto right = c.Argument(1);
+        if (left == 0 || right == 0) {
+            emulator.SetCrtErrno(EINVAL);
+            return c.Return(INT_MAX);
+        }
+        const auto lower = [](uint8_t value) {
+            return value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value;
+        };
+        for (uint64_t offset = 0; offset < std::min(count, MaxString); ++offset) {
+            uint8_t a = 0, b = 0;
+            if (left > UINT64_MAX - offset || right > UINT64_MAX - offset ||
+                !ReadBytes(c, left + offset, &a, 1) || !ReadBytes(c, right + offset, &b, 1)) {
+                return false;
+            }
+            if (const int difference = lower(a) - lower(b); difference != 0 || a == 0) {
+                return c.ReturnStatus(difference);
+            }
+        }
+        return count <= MaxString && c.Return(0);
+    };
+    Register(emulator, "_strnicmp", [compareIgnoreCase](GuestCallContext& c) {
+        const auto count = c.Argument(2);
+        return count == 0 ? c.Return(0) : compareIgnoreCase(c, count);
+    });
+    Register(emulator, "_stricmp", [compareIgnoreCase](GuestCallContext& c) {
+        return compareIgnoreCase(c, UINT64_MAX);
     });
 
     Register(emulator, "strcmp", [](GuestCallContext& c) {

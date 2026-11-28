@@ -125,11 +125,13 @@ bool GuestCallContext::WriteArgument(
     );
 }
 
-bool GuestCallContext::ReadString(
+template<typename Character>
+static bool ReadGuestString(
+    const memory::GuestMemory& memory,
     uint64_t address,
-    std::string& output,
+    std::basic_string<Character>& output,
     uint64_t maximumLength
-) const {
+) {
     output.clear();
 
     if (address == 0 || maximumLength == 0 ||
@@ -142,11 +144,11 @@ bool GuestCallContext::ReadString(
     for (uint64_t i = 0; i < maximumLength; ++i) {
         uint64_t current = 0;
 
-        if (AddOverflow(address, i, current)) {
+        if (AddOverflow(address, i * sizeof(Character), current)) {
             return false;
         }
 
-        char character = 0;
+        Character character = 0;
 
         if (!memory.Read(
             current,
@@ -167,6 +169,14 @@ bool GuestCallContext::ReadString(
 
     output.clear();
     return false;
+}
+
+bool GuestCallContext::ReadString(uint64_t address, std::string& output, uint64_t maximumLength) const {
+    return ReadGuestString(memory, address, output, maximumLength);
+}
+
+bool GuestCallContext::ReadString(uint64_t address, std::wstring& output, uint64_t maximumLength) const {
+    return ReadGuestString(memory, address, output, maximumLength);
 }
 
 bool GuestCallContext::Return(uint64_t value) {

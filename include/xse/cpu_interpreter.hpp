@@ -84,6 +84,7 @@ private:
         uint32_t size,
         void* userData
     );
+    StepResult ExecuteVectorInstruction(uint64_t address);
 
     
     static void MemoryWriteHook(
@@ -119,13 +120,14 @@ bool SyncMemoryToEngine();
     std::unordered_map<uint64_t, uint64_t> pageVersions_;
     std::unordered_map<uint64_t, memory::MemoryPermission> pagePermissions_;std::unordered_set<uint64_t> importStubs_;
     std::unordered_map<uint64_t, ImportHandler> importHandlers_;
+    uint64_t synchronizedMemoryRevision_ = 0;
 
     uint64_t instructionsExecuted_ = 0;
     uint64_t stopAddress_ = 0;
     uint32_t stopSize_ = 0;
 
     StepResult hookStopReason_ = StepResult::Executed;
-    bool importDispatched_ = false;
+    bool instructionHandled_ = false;
     bool yieldRequested_ = false;
 };
 

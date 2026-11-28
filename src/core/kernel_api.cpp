@@ -5,6 +5,7 @@
 #include "xse/kernel_threads.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <chrono>
 #include <cstddef>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <random>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace xse::kernel {
@@ -381,6 +383,32 @@ void RegisterKernelMemoryImports(
         "xmem.dll", "XMemIsToolsMemAvailable", [](GuestCallContext& call) {
             // XSE exposes retail title memory only, without a devkit tools memory pool.
             return call.Return(0);
+        });
+    emulator.GetModuleManager().RegisterSystemImport(
+        "d3d12_xs.dll", "D3D12ConfigureVirtualMemoryX", [&memory](GuestCallContext& call) {
+            constexpr uint32_t InvalidArgument = 0x80070057;
+            std::array<uint32_t, 8> configuration{};
+            if (!call.ReadArgument(0, configuration.data(), sizeof(configuration))) {
+                return call.Return(InvalidArgument);
+            }
+            const auto window = std::exchange(configuration[1], 0);
+            if (std::ranges::any_of(configuration, [](uint32_t value) { return value != 0; }) ||
+                !memory.ConfigureGraphicsAddressSpace(window)) {
+                return call.Return(InvalidArgument);
+            }
+            return call.Return(0);
+        });
+    emulator.GetModuleManager().RegisterSystemImport(
+        "xmem.dll", "XMemVirtualAlloc", [&memory](GuestCallContext& call) {
+            const auto allocationType = static_cast<uint32_t>(call.Argument(2));
+            const auto attributes = static_cast<uint32_t>(call.Argument(3));
+            const auto protection = static_cast<uint32_t>(call.Argument(4));
+            const bool cpuWindow = attributes == 0x21 && protection == 4;
+            const bool gpuWindow = attributes == 3 && protection == 0x801;
+            if (call.Argument(0) != 0 || allocationType != 0x20402000 || (!cpuWindow && !gpuWindow)) {
+                return false;
+            }
+            return call.Return(memory.ReserveGraphicsAddressSpace(call.Argument(1), gpuWindow));
         });
 
     Register(emulator, "NtAllocateVirtualMemory",

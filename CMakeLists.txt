@@ -24,6 +24,7 @@ add_library(xse_core STATIC
     src/core/kernel_services.cpp
     src/core/import_dispatcher.cpp
     src/core/cpu_interpreter.cpp
+    src/core/cpu_avx.cpp
     src/core/emulator.cpp
     src/core/guest_crt.cpp
     src/core/guest_environment.cpp

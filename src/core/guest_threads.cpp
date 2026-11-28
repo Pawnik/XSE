@@ -4,6 +4,7 @@
 #include "xse/module_manager.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <new>
 #include <span>
 #include <thread>
@@ -94,6 +95,12 @@ void GuestThreadRuntime::RegisterImports() {
         return CompleteCallback(call);
     });
     auto& modules = emulator_.GetModuleManager();
+    modules.RegisterSystemImport("ucrtbase.dll", "_beginthreadex", [this](GuestCallContext& call) {
+        return CreateThread(call, true);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_endthreadex", [this](GuestCallContext& call) {
+        return ExitThread(call);
+    });
     modules.RegisterApiSet("api-ms-win-core-handle-l1-1-0", "kernelbase.dll");
     modules.RegisterApiSet("api-ms-win-core-synch-l1-1-0", "kernelbase.dll");
     modules.RegisterApiSet("api-ms-win-core-synch-l1-2-0", "kernelbase.dll");
@@ -102,6 +109,9 @@ void GuestThreadRuntime::RegisterImports() {
     for (const auto* library : {"kernel32.dll", "kernelbase.dll"}) {
         modules.RegisterSystemImport(library, "CreateThread", [this](GuestCallContext& call) {
             return CreateThread(call);
+        });
+        modules.RegisterSystemImport(library, "ExitThread", [this](GuestCallContext& call) {
+            return ExitThread(call);
         });
         modules.RegisterSystemImport(library, "GetCurrentThread", [](GuestCallContext& call) {
             return call.Return(CurrentThreadHandle);
@@ -190,11 +200,13 @@ bool GuestThreadRuntime::PrepareReturnTrap() {
 
 bool GuestThreadRuntime::InvokeGuest(
     GuestCallContext& call, uint64_t target, const std::array<uint64_t, 4>& arguments,
-    std::function<bool(GuestCallContext&, uint64_t)> continuation
+    std::function<bool(GuestCallContext&, uint64_t)> continuation, std::span<const uint64_t> stackArguments
 ) {
     const auto thread = executions_.find(threads_.CurrentThread());
     const auto stack = call.cpu.ReadRegister(cpu::GPR::RSP, cpu::RegisterWidth::Qword);
+    const auto alignedStack = stack & ~uint64_t(15);
     if (thread == executions_.end() || stack < 0x38 || !continuation ||
+        stackArguments.size_bytes() > alignedStack - 0x30 ||
         !call.memory.IsMapped(target, 1, MemoryPermission::Execute) || !PrepareReturnTrap()) {
         return false;
     }
@@ -206,9 +218,11 @@ bool GuestThreadRuntime::InvokeGuest(
         return false;
     }
 
-    const auto childStack = (stack & ~uint64_t(15)) - 0x28;
+    const auto stackBytes = (stackArguments.size_bytes() + 15) & ~uint64_t(15);
+    const auto childStack = alignedStack - 0x28 - stackBytes;
     const auto childReturn = returnTrap_ + CallbackReturnOffset;
-    if (!call.memory.Write(childStack, std::as_bytes(std::span(&childReturn, 1)))) {
+    if (!call.memory.Write(childStack, std::as_bytes(std::span(&childReturn, 1))) ||
+        (!stackArguments.empty() && !call.memory.Write(childStack + 0x28, std::as_bytes(stackArguments)))) {
         return false;
     }
     thread->second.callbacks.push_back(std::move(callback));
@@ -249,35 +263,41 @@ void GuestThreadRuntime::DiscardCallbacks(uint64_t stackPointer) {
     }
 }
 
-bool GuestThreadRuntime::CreateThread(GuestCallContext& call) {
+bool GuestThreadRuntime::CreateThread(GuestCallContext& call, bool fromCrt) {
+    const auto fail = [&](uint32_t error) {
+        if (fromCrt) {
+            emulator_.SetCrtErrno(error == ErrorNotEnoughMemory ? ENOMEM : EINVAL);
+        }
+        return Fail(call, error);
+    };
     const uint64_t entry = call.Argument(2);
     const auto flags = static_cast<uint32_t>(call.Argument(4));
     if (entry == 0 || (flags & ~(CreateSuspended | StackSizeIsReservation)) != 0) {
-        return Fail(call, ErrorInvalidParameter);
+        return fail(ErrorInvalidParameter);
     }
     if (call.Argument(0) != 0) {
         SecurityAttributes attributes{};
         if (!call.ReadArgument(0, &attributes, sizeof(attributes))) {
-            return Fail(call, ErrorNoAccess);
+            return fail(ErrorNoAccess);
         }
         if (attributes.length != sizeof(attributes)) {
-            return Fail(call, ErrorInvalidParameter);
+            return fail(ErrorInvalidParameter);
         }
         if (attributes.descriptor != 0 || attributes.inheritHandle != 0) {
-            return Fail(call, ErrorNotSupported);
+            return fail(ErrorNotSupported);
         }
     }
 
     auto& memory = call.memory;
     const uint64_t idAddress = call.Argument(5);
     if (idAddress != 0 && !memory.IsMapped(idAddress, sizeof(uint32_t), MemoryPermission::Write)) {
-        return Fail(call, ErrorNoAccess);
+        return fail(ErrorNoAccess);
     }
 
-    const uint64_t requested = call.Argument(1);
+    const uint64_t requested = fromCrt ? static_cast<uint32_t>(call.Argument(1)) : call.Argument(1);
     if (requested > MaximumStackReserve || stackReserve_ > MaximumStackReserve ||
         stackCommit_ > MaximumStackReserve) {
-        return Fail(call, ErrorNotEnoughMemory);
+        return fail(ErrorNotEnoughMemory);
     }
 
     uint64_t reserve = stackReserve_;
@@ -295,12 +315,12 @@ bool GuestThreadRuntime::CreateThread(GuestCallContext& call) {
     reserve = AlignUp(std::max(reserve, commit), GuestMemory::ALLOCATION_GRANULARITY);
 
     if (!PrepareReturnTrap()) {
-        return Fail(call, ErrorNotEnoughMemory);
+        return fail(ErrorNotEnoughMemory);
     }
 
     const auto stack = memory.Allocate(reserve + GuestMemory::PAGE_SIZE);
     if (!stack) {
-        return Fail(call, ErrorNotEnoughMemory);
+        return fail(ErrorNotEnoughMemory);
     }
 
     const uint64_t stackBase = *stack + GuestMemory::PAGE_SIZE;
@@ -308,7 +328,7 @@ bool GuestThreadRuntime::CreateThread(GuestCallContext& call) {
     if (!memory.Commit(stackBase, reserve, MemoryPermission::Read | MemoryPermission::Write) ||
         !memory.Write(stackBase + reserve - 0x28, std::as_bytes(std::span(&returnTrap_, 1)))) {
         memory.Release(*stack);
-        return Fail(call, ErrorNotEnoughMemory);
+        return fail(ErrorNotEnoughMemory);
     }
 
     ThreadCreateInfo info;
@@ -341,7 +361,7 @@ bool GuestThreadRuntime::CreateThread(GuestCallContext& call) {
             teb = environment_.AttachThread(static_cast<uint32_t>(id), stackBase, reserve);
             if (!teb || !threads_.BindLastError(id, memory, teb + GuestEnvironment::LastErrorOffset)) {
                 rollback();
-                return Fail(call, ErrorNotEnoughMemory);
+                return fail(ErrorNotEnoughMemory);
             }
             auto object = std::make_shared<ThreadObject>(id);
             handle = objects_.Insert(object, ThreadAllAccess);
@@ -354,18 +374,18 @@ bool GuestThreadRuntime::CreateThread(GuestCallContext& call) {
         }
     } catch (const std::bad_alloc&) {
         rollback();
-        return Fail(call, ErrorNotEnoughMemory);
+        return fail(ErrorNotEnoughMemory);
     }
 
     if (handle == 0) {
         rollback();
-        return Fail(call, ErrorNotEnoughMemory);
+        return fail(ErrorNotEnoughMemory);
     }
 
     const auto guestId = static_cast<uint32_t>(id);
     if (idAddress != 0 && !memory.Write(idAddress, std::as_bytes(std::span(&guestId, 1)))) {
         rollback();
-        return Fail(call, ErrorNoAccess);
+        return fail(ErrorNoAccess);
     }
     if (!call.Return(handle)) {
         rollback();
@@ -374,6 +394,18 @@ bool GuestThreadRuntime::CreateThread(GuestCallContext& call) {
     if (!info.suspended) {
         interpreter_.RequestYield();
     }
+    return true;
+}
+
+bool GuestThreadRuntime::ExitThread(GuestCallContext& call) {
+    const auto entry = executions_.find(threads_.CurrentThread());
+    if (entry == executions_.end() || !PrepareReturnTrap()) {
+        return false;
+    }
+    entry->second.explicitExit = true;
+    call.cpu.WriteRegister(cpu::GPR::RAX, cpu::RegisterWidth::Qword,
+                           static_cast<uint32_t>(call.Argument(0)));
+    call.cpu.SetRIP(returnTrap_);
     return true;
 }
 
@@ -579,7 +611,25 @@ bool GuestThreadRuntime::Activate(ThreadId id) {
 
 bool GuestThreadRuntime::BeginInitializer(ThreadId id, Execution& execution) {
     const auto initializers = environment_.Initializers();
-    if (execution.runningInitializer || execution.nextInitializer == initializers.size()) {
+    if (execution.runningInitializer) {
+        return true;
+    }
+    const bool processAttach = id == entryThread_;
+    const auto& modules = emulator_.GetModuleManager();
+    while (execution.nextInitializer < initializers.size()) {
+        const auto& initializer = initializers[execution.nextInitializer];
+        const auto* module = modules.FindByBase(initializer.image);
+        if (module && (processAttach || !module->threadNotificationsDisabled)) {
+            break;
+        }
+        ++execution.nextInitializer;
+    }
+    if (execution.nextInitializer == initializers.size()) {
+        if (initializerOwner_ == id) {
+            execution.startupState.reset();
+            execution.startupRegisters.reset();
+            initializerOwner_ = 0;
+        }
         return true;
     }
     if (initializerOwner_ != 0 && initializerOwner_ != id) {
@@ -606,7 +656,6 @@ bool GuestThreadRuntime::BeginInitializer(ThreadId id, Execution& execution) {
     if (!emulator_.GetMemory().Write(stackPointer, std::as_bytes(std::span(&resume, 1)))) {
         return false;
     }
-    const bool processAttach = id == entryThread_;
     cpu.WriteRegister(cpu::GPR::RSP, cpu::RegisterWidth::Qword, stackPointer);
     cpu.WriteRegister(cpu::GPR::RCX, cpu::RegisterWidth::Qword, initializer.image);
     cpu.WriteRegister(cpu::GPR::RDX, cpu::RegisterWidth::Qword, processAttach ? 1 : 2);
@@ -647,6 +696,9 @@ void GuestThreadRuntime::Finish(ThreadId id, uint32_t exitCode) {
     threads_.Terminate(id, exitCode);
     threads_.RemoveTerminated(id);
     activeThread_ = 0;
+    if (initializerOwner_ == id) {
+        initializerOwner_ = 0;
+    }
 }
 
 cpu::RunResult GuestThreadRuntime::Run(uint64_t instructionLimit) {
@@ -740,7 +792,7 @@ cpu::RunResult GuestThreadRuntime::Run(uint64_t instructionLimit) {
             continue;
         }
 
-        if (id != entryThread_ && result.reason == StepResult::Halted &&
+        if ((id != entryThread_ || execution.explicitExit) && result.reason == StepResult::Halted &&
             state.GetRIP() == returnTrap_ + 1) {
             const auto code = state.ReadRegister(cpu::GPR::RAX, cpu::RegisterWidth::Dword);
             if (!execution.flsCleanedUp && !execution.flsValues.empty()) {
@@ -751,6 +803,10 @@ cpu::RunResult GuestThreadRuntime::Run(uint64_t instructionLimit) {
                 continue;
             }
             Finish(id, static_cast<uint32_t>(code));
+            if (executions_.empty()) {
+                processExitCode_ = static_cast<uint32_t>(code);
+                return {StepResult::Exited, total, *processExitCode_};
+            }
             continue;
         }
 
@@ -785,6 +841,7 @@ void GuestThreadRuntime::Reset() {
 
     executions_.clear();
     criticalSections_.clear();
+    localeLock_.reset();
     flsSlots_ = {};
     threads_.Reset();
     objects_.Reset();

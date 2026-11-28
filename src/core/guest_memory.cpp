@@ -5,6 +5,12 @@
 
 namespace xse::memory {
 
+uint64_t GuestMemory::RecordPageChange(uint64_t pageNumber) noexcept {
+    const auto version = nextPageVersion_++;
+    recentlyChangedPages_[version % recentlyChangedPages_.size()] = pageNumber;
+    return version;
+}
+
 bool GuestMemory::IsValidPageRange(uint64_t address, uint64_t size) {
     if (size == 0 ||
         address % PAGE_SIZE != 0 ||
@@ -234,7 +240,7 @@ bool GuestMemory::Commit(
         for (uint64_t i = 0; i < pageCount; ++i) {
             Page page{};
             page.permissions = permissions;
-            page.version = nextPageVersion_++;
+            page.version = RecordPageChange(firstPage + i);
 
             const auto [it, inserted] =
                 pages_.emplace(firstPage + i, std::move(page));
@@ -267,7 +273,7 @@ bool GuestMemory::Decommit(uint64_t address, uint64_t size) {
     for (uint64_t i = 0; i < pageCount; ++i) {
         pages_.erase(firstPage + i);
     }
-
+    firstRevisionAfterUnmap_ = ++nextPageVersion_;
     return true;
 }
 
@@ -290,6 +296,7 @@ bool GuestMemory::Release(uint64_t allocationBase) {
     }
 
     reservations_.erase(it);
+    firstRevisionAfterUnmap_ = ++nextPageVersion_;
     return true;
 }
 
@@ -346,7 +353,7 @@ bool GuestMemory::Protect(
     for (uint64_t i = 0; i < pageCount; ++i) {
         Page& page = pages_.at(firstPage + i);
         page.permissions = permissions;
-        page.version = nextPageVersion_++;
+        page.version = RecordPageChange(firstPage + i);
     }
 
     return true;
@@ -534,7 +541,7 @@ bool GuestMemory::Write(
             page.bytes.data() + pageOffset
         );
 
-        page.version = nextPageVersion_++;
+        page.version = RecordPageChange(pageNumber);
         copied += chunkSize;
     }
 
@@ -588,6 +595,30 @@ GuestMemory::SnapshotPageMetadata() const {
     return result;
 }
 
+std::optional<std::vector<GuestMemory::PageMetadata>> GuestMemory::PagesChangedSince(uint64_t revision) const {
+    if (revision < firstRevisionAfterUnmap_ || revision > nextPageVersion_ ||
+        nextPageVersion_ - revision > recentlyChangedPages_.size()) {
+        return std::nullopt;
+    }
+
+    std::vector<uint64_t> numbers;
+    numbers.reserve(static_cast<size_t>(nextPageVersion_ - revision));
+    for (auto version = revision; version < nextPageVersion_; ++version) {
+        numbers.push_back(recentlyChangedPages_[version % recentlyChangedPages_.size()]);
+    }
+    std::ranges::sort(numbers);
+    numbers.erase(std::unique(numbers.begin(), numbers.end()), numbers.end());
+
+    std::vector<PageMetadata> result;
+    result.reserve(numbers.size());
+    for (const auto number : numbers) {
+        if (const auto page = pages_.find(number); page != pages_.end()) {
+            result.push_back({number * PAGE_SIZE, page->second.permissions, page->second.version});
+        }
+    }
+    return result;
+}
+
 bool GuestMemory::ReadPage(
     uint64_t address,
     std::array<std::byte, PAGE_SIZE>& output
@@ -629,13 +660,14 @@ bool GuestMemory::CommitPage(
     }
 
     it->second.bytes = bytes;
-    it->second.version = nextPageVersion_++;
+    it->second.version = RecordPageChange(address / PAGE_SIZE);
     return true;
 }
 
 void GuestMemory::Clear() noexcept {
     pages_.clear();
     reservations_.clear();
+    firstRevisionAfterUnmap_ = ++nextPageVersion_;
 }
 
 }

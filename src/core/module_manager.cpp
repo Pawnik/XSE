@@ -82,6 +82,26 @@ void ModuleManager::SetModuleProvider(ModuleProvider provider) {
     provider_ = std::move(provider);
 }
 
+void ModuleManager::SetDeferredImports(bool enabled) noexcept {
+    deferImports_ = enabled;
+}
+
+std::optional<ImportThunkInfo> ModuleManager::ImportAt(uint64_t address) const {
+    for (const auto& [key, thunk] : importThunks_) {
+        if (thunk == address) {
+            const bool deferred = key.starts_with('\0');
+            auto name = key.substr(deferred ? 1 : 0);
+            const auto separator = name.find('\0');
+            name[separator] = '!';
+            if (name[separator + 1] == ':') {
+                name.erase(separator + 1, 1);
+            }
+            return ImportThunkInfo{std::move(name), deferred};
+        }
+    }
+    return std::nullopt;
+}
+
 bool ModuleManager::RegisterApiSet(std::string_view contract, std::string_view host) {
     auto contractName = NormalizeModule(contract);
     auto hostName = NormalizeModule(host);
@@ -260,6 +280,7 @@ LoadResult ModuleManager::LoadModuleInternal(
 
     std::vector<std::string> dependencies;
     std::string dependencyError;
+    bool dependencyFailed = false;
     const ModuleLookup lookupModule = [&](const std::string& dependency) -> const LoadedModule* {
         const auto* module = FindLoaded(dependency);
         if (!module) {
@@ -270,6 +291,7 @@ LoadResult ModuleManager::LoadModuleInternal(
                 }
             } catch (const std::exception& error) {
                 dependencyError = "Cannot read " + dependency + ": " + error.what();
+                dependencyFailed = true;
                 return nullptr;
             }
 
@@ -281,6 +303,7 @@ LoadResult ModuleManager::LoadModuleInternal(
             const auto result = LoadModuleInternal(dependency, *dependencyImage, 0, depth + 1);
             if (!result.success) {
                 dependencyError = dependency + ": " + result.error;
+                dependencyFailed = true;
                 return nullptr;
             }
             module = FindLoaded(dependency);
@@ -298,7 +321,18 @@ LoadResult ModuleManager::LoadModuleInternal(
     };
     const ImportResolver resolver = [&](std::string_view library, std::string_view symbol,
                                         uint16_t ordinal, bool byOrdinal) {
-        return ResolveInternal(library, symbol, ordinal, byOrdinal, lookupModule, lookupThunk);
+        dependencyError.clear();
+        dependencyFailed = false;
+        auto address = ResolveInternal(library, symbol, ordinal, byOrdinal, lookupModule, lookupThunk);
+        if (address || !deferImports_ || dependencyFailed) {
+            return address;
+        }
+
+        const auto libraryName = NormalizeModule(library);
+        if (libraryName.empty() || (!byOrdinal && symbol.empty())) {
+            return address;
+        }
+        return ResolveImportThunk('\0' + ImportKey(libraryName, symbol, ordinal, byOrdinal), true);
     };
 
     if (auto error = PELoader::BindImports(emulator_, loaded, resolver, permissions); !error.empty()) {
@@ -312,7 +346,7 @@ LoadResult ModuleManager::LoadModuleInternal(
     return loaded;
 }
 
-std::optional<uint64_t> ModuleManager::ResolveImportThunk(std::string key) {
+std::optional<uint64_t> ModuleManager::ResolveImportThunk(std::string key, bool deferred) {
     if (const auto entry = importThunks_.find(key); entry != importThunks_.end()) {
         return entry->second;
     }
@@ -351,6 +385,10 @@ std::optional<uint64_t> ModuleManager::ResolveImportThunk(std::string key) {
     try {
         thunkOrder_.push_back(key);
         importThunks_.emplace(key, address);
+        if (deferred) {
+            emulator_.RegisterImportStub(address);
+            return address;
+        }
         if (emulator_.RegisterNamedImport(address, std::move(key))) {
             return address;
         }
@@ -452,6 +490,15 @@ std::optional<uint64_t> ModuleManager::ResolveInternal(
 
 const LoadedModule* ModuleManager::Find(std::string_view name) const {
     return FindLoaded(NormalizeModule(Basename(name)));
+}
+
+bool ModuleManager::DisableThreadNotifications(uint64_t imageBase) {
+    const auto module = std::ranges::find(modules_, imageBase, &LoadedModule::base);
+    if (module == modules_.end() || !module->isDll || module->tls) {
+        return false;
+    }
+    module->threadNotificationsDisabled = true;
+    return true;
 }
 
 const LoadedModule* ModuleManager::FindByBase(uint64_t base) const {

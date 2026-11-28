@@ -4,10 +4,14 @@
 #include "xse/kernel_services.hpp"
 #include "xse/import_dispatcher.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace xse::kernel {
@@ -34,9 +38,105 @@ constexpr NTSTATUS StatusInvalidHandle =
 constexpr NTSTATUS StatusUnsuccessful =
     static_cast<NTSTATUS>(0xC0000001);
 
+constexpr uint32_t ErrorFileNotFound = 2;
+constexpr uint32_t ErrorInvalidHandle = 6;
+constexpr uint32_t ErrorNotEnoughMemory = 8;
+constexpr uint32_t ErrorInvalidParameter = 87;
+constexpr uint32_t ErrorMoreData = 234;
+constexpr uint64_t LocalMachine = 0xFFFFFFFF80000002ull;
+constexpr uint32_t LockhartConsoleMode = 0x60;
+
+bool RegistryNameMatches(std::wstring_view name, std::wstring_view expected) {
+    const auto lower = [](wchar_t c) { return c >= L'A' && c <= L'Z' ? c + (L'a' - L'A') : c; };
+    return std::ranges::equal(name, expected, {}, lower, lower);
+}
+
+void RegisterGuestRegistry(Emulator& emulator, KernelObjectManager& objects) {
+    auto& modules = emulator.GetModuleManager();
+    modules.RegisterSystemImport("advapi32.dll", "RegOpenKeyW", [&objects](GuestCallContext& call) {
+        const auto root = call.Argument(0);
+        const auto subkey = call.Argument(1);
+        const auto output = call.Argument(2);
+        if (root != LocalMachine && root != static_cast<uint32_t>(LocalMachine)) {
+            return call.Return(ErrorInvalidHandle);
+        }
+        std::wstring name;
+        if (output == 0 || (subkey != 0 && !call.ReadString(subkey, name))) {
+            return call.Return(ErrorInvalidParameter);
+        }
+        const auto returnRoot = [&] {
+            return call.Return(WriteGuest(call.memory, output, root) ? 0 : ErrorInvalidParameter);
+        };
+        if (name.empty()) {
+            return returnRoot();
+        }
+        if (!RegistryNameMatches(name, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\OEM")) {
+            return call.Return(ErrorFileNotFound);
+        }
+        GuestHandle handle = 0;
+        try {
+            handle = objects.Insert(std::make_shared<KernelObject>(ObjectType::RegistryKey));
+        } catch (const std::bad_alloc&) {
+            return call.Return(ErrorNotEnoughMemory);
+        }
+        if (handle == 0) {
+            return call.Return(ErrorNotEnoughMemory);
+        }
+        if (!WriteGuest(call.memory, output, handle)) {
+            objects.Close(handle);
+            return call.Return(ErrorInvalidParameter);
+        }
+        return call.Return(0);
+    });
+    modules.RegisterSystemImport("advapi32.dll", "RegQueryValueExW", [&objects](GuestCallContext& call) {
+        const auto key = objects.Reference(call.Argument(0));
+        if (!key || key->Type() != ObjectType::RegistryKey) {
+            return call.Return(ErrorInvalidHandle);
+        }
+        std::wstring name;
+        const auto value = call.Argument(1);
+        if (call.Argument(2) != 0 || (value != 0 && !call.ReadString(value, name))) {
+            return call.Return(ErrorInvalidParameter);
+        }
+        if (!RegistryNameMatches(name, L"ConsoleMode")) {
+            return call.Return(ErrorFileNotFound);
+        }
+        const auto type = call.Argument(3);
+        const auto data = call.Argument(4);
+        const auto byteCount = call.Argument(5);
+        uint32_t capacity = 0;
+        if (data != 0 && !ReadGuest(call.memory, byteCount, capacity)) {
+            return call.Return(ErrorInvalidParameter);
+        }
+        constexpr uint32_t RegistryDword = 4;
+        constexpr uint32_t required = sizeof(LockhartConsoleMode);
+        if ((type != 0 && !WriteGuest(call.memory, type, RegistryDword)) ||
+            (byteCount != 0 && !WriteGuest(call.memory, byteCount, required))) {
+            return call.Return(ErrorInvalidParameter);
+        }
+        if (data == 0) {
+            return call.Return(0);
+        }
+        if (capacity < required) {
+            return call.Return(ErrorMoreData);
+        }
+        return call.Return(WriteGuest(call.memory, data, LockhartConsoleMode) ? 0 : ErrorInvalidParameter);
+    });
+    modules.RegisterSystemImport("advapi32.dll", "RegCloseKey", [&objects](GuestCallContext& call) {
+        const auto handle = call.Argument(0);
+        if (handle == LocalMachine || handle == static_cast<uint32_t>(LocalMachine)) {
+            return call.Return(0);
+        }
+        const auto key = objects.Reference(handle);
+        return call.Return(key && key->Type() == ObjectType::RegistryKey && objects.Close(handle)
+            ? 0 : ErrorInvalidHandle);
+    });
+}
+
 }
 
 void RegisterKernelObjectImports(Emulator& emulator, KernelServices& services) {
+    RegisterGuestRegistry(emulator, services.Objects());
     const auto registerImport = [&emulator](const char* name, ImportDispatcher::Handler handler) {
         emulator.GetModuleManager().RegisterSystemImport("ntdll.dll", name, handler);
         emulator.RegisterImportApi(name, std::move(handler));

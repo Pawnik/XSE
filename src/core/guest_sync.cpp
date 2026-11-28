@@ -4,6 +4,7 @@
 #include "xse/module_manager.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <new>
 #include <span>
 
@@ -12,7 +13,21 @@ namespace {
 
 constexpr uint32_t ErrorNotEnoughMemory = 8;
 constexpr uint32_t ErrorInvalidParameter = 87;
+constexpr uint32_t ErrorAccessDenied = 5;
+constexpr uint32_t ErrorInvalidHandle = 6;
+constexpr uint32_t ErrorNotSupported = 50;
+constexpr uint32_t ErrorAlreadyExists = 183;
+constexpr uint32_t ErrorNoAccess = 998;
+constexpr uint32_t EventModifyState = 2;
 constexpr uint32_t NoDebugInfo = 0x01000000;
+
+struct EventSecurityAttributes {
+    uint32_t length;
+    uint32_t padding;
+    uint64_t descriptor;
+    uint32_t inheritHandle;
+    uint32_t tailPadding;
+};
 
 struct CriticalSectionLayout {
     uint64_t debugInfo = 0;
@@ -28,7 +43,38 @@ static_assert(sizeof(CriticalSectionLayout) == 40);
 
 void GuestThreadRuntime::RegisterSynchronizationImports() {
     auto& modules = emulator_.GetModuleManager();
+    modules.RegisterSystemImport("ucrtbase.dll", "_lock_locales", [this](GuestCallContext& call) {
+        if (!localeLock_) {
+            localeLock_ = std::make_shared<MutantObject>();
+        }
+        return Wait(call, localeLock_, UINT32_MAX, [](NTSTATUS) { return 0; });
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_unlock_locales", [this](GuestCallContext& call) {
+        return localeLock_ && localeLock_->Release(threads_.CurrentThread()) && call.Return(0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_configthreadlocale", [this](GuestCallContext& call) {
+        const auto option = static_cast<uint32_t>(call.Argument(0));
+        if (option > 2) {
+            emulator_.SetCrtErrno(22);
+            return call.Return(UINT32_MAX);
+        }
+        auto& execution = executions_.at(threads_.CurrentThread());
+        const uint32_t previous = execution.perThreadLocale ? 1 : 2;
+        if (option != 0) {
+            execution.perThreadLocale = option == 1;
+        }
+        return call.Return(previous);
+    });
     for (const auto* library : {"kernel32.dll", "kernelbase.dll"}) {
+        modules.RegisterSystemImport(library, "CreateEventW", [this](GuestCallContext& call) {
+            return CreateEvent(call);
+        });
+        modules.RegisterSystemImport(library, "SetEvent", [this](GuestCallContext& call) {
+            return ChangeEventState(call, true);
+        });
+        modules.RegisterSystemImport(library, "ResetEvent", [this](GuestCallContext& call) {
+            return ChangeEventState(call, false);
+        });
         modules.RegisterSystemImport(library, "InitializeCriticalSectionEx", [this](GuestCallContext& call) {
             return InitializeCriticalSection(call, static_cast<uint32_t>(call.Argument(1)),
                                              static_cast<uint32_t>(call.Argument(2)));
@@ -58,6 +104,70 @@ void GuestThreadRuntime::RegisterSynchronizationImports() {
             return call.Return(0);
         });
     }
+}
+
+bool GuestThreadRuntime::CreateEvent(GuestCallContext& call) {
+    if (call.Argument(0) != 0) {
+        EventSecurityAttributes attributes{};
+        if (!call.ReadArgument(0, &attributes, sizeof(attributes))) {
+            return Fail(call, ErrorNoAccess);
+        }
+        if (attributes.length != sizeof(attributes)) {
+            return Fail(call, ErrorInvalidParameter);
+        }
+        if (attributes.descriptor != 0 || attributes.inheritHandle != 0) {
+            return Fail(call, ErrorNotSupported);
+        }
+    }
+
+    try {
+        std::string name;
+        if (const auto address = call.Argument(3)) {
+            std::wstring wide;
+            if (!call.ReadString(address, wide, 261)) {
+                return Fail(call, ErrorInvalidParameter);
+            }
+            const auto utf8 = std::filesystem::path(wide).u8string();
+            name.assign(utf8.begin(), utf8.end());
+        }
+        if (const auto existing = objects_.FindNamed(name)) {
+            auto event = objects_.ReferenceAs<EventObject>(existing);
+            if (!event) {
+                return Fail(call, ErrorInvalidHandle);
+            }
+            const auto handle = objects_.Insert(std::move(event));
+            if (handle == 0) {
+                return Fail(call, ErrorNotEnoughMemory);
+            }
+            threads_.SetCurrentLastError(ErrorAlreadyExists);
+            return call.Return(handle);
+        }
+        const auto handle = services_.CreateEvent(static_cast<uint32_t>(call.Argument(1)) != 0,
+                                                   static_cast<uint32_t>(call.Argument(2)) != 0,
+                                                   std::move(name));
+        return handle != 0 ? call.Return(handle) : Fail(call, ErrorNotEnoughMemory);
+    } catch (const std::filesystem::filesystem_error&) {
+        return Fail(call, ErrorInvalidParameter);
+    } catch (const std::bad_alloc&) {
+        return Fail(call, ErrorNotEnoughMemory);
+    }
+}
+
+bool GuestThreadRuntime::ChangeEventState(GuestCallContext& call, bool set) {
+    uint32_t access = 0;
+    const auto event = std::dynamic_pointer_cast<EventObject>(objects_.Reference(call.Argument(0), &access));
+    if (!event) {
+        return Fail(call, ErrorInvalidHandle);
+    }
+    if ((access & EventModifyState) == 0) {
+        return Fail(call, ErrorAccessDenied);
+    }
+    if (set) {
+        event->Set();
+    } else {
+        event->Reset();
+    }
+    return call.Return(1);
 }
 
 bool GuestThreadRuntime::InitializeCriticalSection(

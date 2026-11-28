@@ -37,6 +37,42 @@ KernelMemory::KernelMemory(memory::GuestMemory& memory)
     : memory_(memory) {
 }
 
+bool KernelMemory::ConfigureGraphicsAddressSpace(uint32_t configuration) {
+    if (graphicsWindowSize_ != 0 || (configuration != 3 && configuration != 4)) {
+        return false;
+    }
+    constexpr uint64_t GiB = 1ull << 30;
+    graphicsWindowSize_ = (configuration == 3 ? 16 : 24) * GiB;
+    return true;
+}
+
+uint64_t KernelMemory::ReserveGraphicsAddressSpace(uint64_t size, bool gpuWindow) {
+    auto& window = gpuWindow ? gpuGraphicsWindow_ : cpuGraphicsWindow_;
+    if (size == 0 || size != graphicsWindowSize_ ||
+        (window != 0 && memory_.IsReserved(window, size))) {
+        return 0;
+    }
+    // Keep the two sparse windows disjoint while leaving guest addresses in range.
+    constexpr uint64_t CpuBase = 0x0000004000000000ull;
+    constexpr uint64_t GpuBase = 0x0000001000000000ull;
+    constexpr uint64_t Alignment = 64ull * 1024;
+    constexpr uint64_t SearchSpan = 64ull << 30;
+    const auto minimum = gpuWindow ? GpuBase : CpuBase;
+    const auto reservation = memory_.Allocate(size, Alignment, minimum, minimum + SearchSpan);
+    if (!reservation) {
+        return 0;
+    }
+    window = *reservation;
+    return window;
+}
+
+void KernelMemory::Reset() noexcept {
+    allocationProtections_.clear();
+    graphicsWindowSize_ = 0;
+    cpuGraphicsWindow_ = 0;
+    gpuGraphicsWindow_ = 0;
+}
+
 bool KernelMemory::IsValidProtection(uint32_t protection) {
     const uint32_t base = protection & 0xFF;
     return base == 0x01 || base == 0x02 || base == 0x04 ||

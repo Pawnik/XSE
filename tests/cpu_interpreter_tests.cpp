@@ -464,6 +464,34 @@ int main() {
     CHECK(zeroBudgetResult.reason == StepResult::InstructionLimit);
     CHECK(zeroBudgetResult.instructionsExecuted == 0);
 
+    const uint8_t vectorProgram[]{
+        0xC5, 0xFC, 0x10, 0x01,       // VMOVUPS YMM0, [RCX]
+        0xC5, 0xFC, 0x11, 0x02,       // VMOVUPS [RDX], YMM0
+        0xC5, 0xF8, 0x77,             // VZEROUPPER
+        0xC5, 0xFC, 0x11, 0x42, 0x20, // VMOVUPS [RDX+32], YMM0
+        0xC5, 0xFC, 0x10, 0x01,       // VMOVUPS YMM0, [RCX]
+        0xC5, 0xF8, 0x57, 0xC0,       // VXORPS XMM0, XMM0, XMM0
+        0xC5, 0xFC, 0x11, 0x42, 0x40, // VMOVUPS [RDX+64], YMM0
+        0xF4
+    };
+    constexpr uint64_t Input = BASE + 0x101;
+    constexpr uint64_t Output = BASE + 0x201;
+    std::array<std::byte, 32> input{};
+    input.fill(std::byte{0xA5});
+    CHECK(memory.Write(BASE, std::as_bytes(std::span(vectorProgram))));
+    CHECK(memory.Write(Input, input));
+    state.SetRIP(BASE);
+    state.WriteRegister(GPR::RCX, RegisterWidth::Qword, Input);
+    state.WriteRegister(GPR::RDX, RegisterWidth::Qword, Output);
+    const auto vectors = cpu.Run(20);
+    CHECK(vectors.reason == StepResult::Halted && vectors.instructionsExecuted == 8);
+    std::array<std::byte, 32> output{};
+    CHECK(memory.Read(Output, output) && output == input);
+    std::fill(input.begin() + 16, input.end(), std::byte{});
+    CHECK(memory.Read(Output + 32, output) && output == input);
+    const std::array<std::byte, 32> zero{};
+    CHECK(memory.Read(Output + 64, output) && output == zero);
+
     std::cout << "All CPU Decoder v2 tests passed.\n";
     return 0;
 }

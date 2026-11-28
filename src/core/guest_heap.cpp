@@ -8,6 +8,7 @@
 #include <iterator>
 #include <new>
 #include <span>
+#include <utility>
 
 namespace xse::runtime {
 namespace {
@@ -24,6 +25,7 @@ constexpr uint64_t HeapEnd = 0x0000210000000000ull;
 constexpr int32_t ErrorNoMemory = 12;
 constexpr int32_t ErrorInvalidArgument = 22;
 constexpr int32_t ErrorRange = 34;
+constexpr uint32_t InvalidCrtParameter = 0xC0000417;
 
 uint64_t AlignUp(uint64_t size, uint64_t alignment) {
     return (size + alignment - 1) & ~(alignment - 1);
@@ -60,8 +62,122 @@ GuestHeap::GuestHeap(Emulator& emulator, kernel::KernelThreadManager& threads)
         return call.Return(address);
     };
 
-    add("malloc", [this, memoryResult](GuestCallContext& call) {
-        return memoryResult(call, Allocate(call.Argument(0)));
+    add("_set_new_handler", [this](GuestCallContext& call) {
+        return call.Return(std::exchange(newHandler_, call.Argument(0)));
+    });
+    add("_query_new_handler", [this](GuestCallContext& call) {
+        return call.Return(newHandler_);
+    });
+    add("_callnewh", [this](GuestCallContext& call) {
+        if (newHandler_ == 0) {
+            return call.Return(0);
+        }
+        return emulator_.InvokeGuest(call, newHandler_, {call.Argument(0), 0, 0, 0},
+            [](GuestCallContext& resume, uint64_t result) {
+                return resume.Return(static_cast<uint32_t>(result) != 0);
+            });
+    });
+    add("_set_invalid_parameter_handler", [this](GuestCallContext& call) {
+        return call.Return(std::exchange(invalidParameterHandler_, call.Argument(0)));
+    });
+    const auto invalidParameter = [this](GuestCallContext& call, bool terminate, uint32_t returnValue = 0) {
+        if (invalidParameterHandler_ == 0) {
+            emulator_.RequestProcessExit(InvalidCrtParameter);
+            return true;
+        }
+        constexpr uint64_t reserved = 0;
+        return emulator_.InvokeGuest(call, invalidParameterHandler_, {},
+            [this, terminate, returnValue](GuestCallContext& resume, uint64_t) {
+                if (terminate) {
+                    emulator_.RequestProcessExit(InvalidCrtParameter);
+                    return true;
+                }
+                return resume.Return(returnValue);
+            }, std::span(&reserved, 1));
+    };
+    add("_invalid_parameter_noinfo", [invalidParameter](GuestCallContext& call) {
+        return invalidParameter(call, false);
+    });
+    add("_invalid_parameter_noinfo_noreturn", [invalidParameter](GuestCallContext& call) {
+        return invalidParameter(call, true);
+    });
+    add("_set_new_mode", [this, invalidParameter](GuestCallContext& call) {
+        const auto mode = static_cast<uint32_t>(call.Argument(0));
+        if (mode > 1) {
+            SetErrno(ErrorInvalidArgument);
+            return invalidParameter(call, false, UINT32_MAX);
+        }
+        return call.Return(std::exchange(newMode_, mode));
+    });
+    add("_query_new_mode", [this](GuestCallContext& call) {
+        return call.Return(newMode_);
+    });
+    add("_initterm", [this](GuestCallContext& call) {
+        return RunInitializers(call, call.Argument(0), call.Argument(1), false);
+    });
+    add("_initterm_e", [this](GuestCallContext& call) {
+        return RunInitializers(call, call.Argument(0), call.Argument(1), true);
+    });
+    const auto registerExit = [this](GuestCallContext& call) {
+        if (call.Argument(0) == 0) {
+            return call.Return(UINT32_MAX);
+        }
+        try {
+            processExitCallbacks_.push_back(call.Argument(0));
+        } catch (const std::bad_alloc&) {
+            return call.Return(UINT32_MAX);
+        }
+        return call.Return(0);
+    };
+    add("_crt_atexit", registerExit);
+    add("atexit", registerExit);
+    add("_register_thread_local_exe_atexit_callback", [this](GuestCallContext& call) {
+        tlsExitCallback_ = call.Argument(0);
+        return call.Return(0);
+    });
+    add("_cexit", [this](GuestCallContext& call) {
+        return RunProcessExitCallbacks(call, std::nullopt);
+    });
+    add("exit", [this](GuestCallContext& call) {
+        return RunProcessExitCallbacks(call, static_cast<uint32_t>(call.Argument(0)));
+    });
+    add("_initialize_onexit_table", [this](GuestCallContext& call) {
+        constexpr std::array<uint64_t, 3> empty{};
+        const auto address = call.Argument(0);
+        if (address == 0 || !call.WriteArgument(0, empty.data(), sizeof(empty))) {
+            return call.Return(UINT32_MAX);
+        }
+        try {
+            exitTables_.try_emplace(address);
+        } catch (const std::bad_alloc&) {
+            return call.Return(UINT32_MAX);
+        }
+        return call.Return(0);
+    });
+    add("_register_onexit_function", [this](GuestCallContext& call) {
+        const auto table = exitTables_.find(call.Argument(0));
+        if (table == exitTables_.end() || call.Argument(1) == 0) {
+            return call.Return(UINT32_MAX);
+        }
+        try {
+            table->second.push_back(call.Argument(1));
+        } catch (const std::bad_alloc&) {
+            return call.Return(UINT32_MAX);
+        }
+        return call.Return(0);
+    });
+    add("_execute_onexit_table", [this](GuestCallContext& call) {
+        const auto table = exitTables_.find(call.Argument(0));
+        if (table == exitTables_.end()) {
+            return call.Return(UINT32_MAX);
+        }
+        auto callbacks = std::make_shared<std::vector<uint64_t>>(std::move(table->second));
+        exitTables_.erase(table);
+        return RunExitTable(call, callbacks, callbacks->size());
+    });
+
+    add("malloc", [this](GuestCallContext& call) {
+        return AllocateForMalloc(call, call.Argument(0));
     });
     add("calloc", [this, memoryResult](GuestCallContext& call) {
         const auto count = call.Argument(0);
@@ -119,6 +235,83 @@ GuestHeap::GuestHeap(Emulator& emulator, kernel::KernelThreadManager& threads)
         return call.Return(0);
     });
     add("strcpy_s", [this](GuestCallContext& call) { return CopyString(call); });
+}
+
+bool GuestHeap::RunInitializers(GuestCallContext& call, uint64_t first, uint64_t last, bool checkResult) {
+    if (first > last || ((first | last) & 7) != 0) {
+        return false;
+    }
+
+    while (first < last) {
+        uint64_t initializer = 0;
+        if (!call.memory.Read(first, std::as_writable_bytes(std::span(&initializer, 1)))) {
+            return false;
+        }
+        first += sizeof(initializer);
+        if (initializer != 0) {
+            return emulator_.InvokeGuest(call, initializer, {},
+                [this, first, last, checkResult](GuestCallContext& resume, uint64_t result) {
+                    const auto status = static_cast<uint32_t>(result);
+                    if (checkResult && status != 0) {
+                        return resume.Return(status);
+                    }
+                    return RunInitializers(resume, first, last, checkResult);
+                });
+        }
+    }
+    return call.Return(0);
+}
+
+bool GuestHeap::RunExitTable(GuestCallContext& call,
+                            const std::shared_ptr<std::vector<uint64_t>>& callbacks, size_t count) {
+    if (count == 0) {
+        return call.Return(0);
+    }
+    return emulator_.InvokeGuest(call, (*callbacks)[count - 1], {},
+        [this, callbacks, count](GuestCallContext& resume, uint64_t) {
+            return RunExitTable(resume, callbacks, count - 1);
+        });
+}
+
+bool GuestHeap::RunProcessExitCallbacks(GuestCallContext& call, std::optional<uint32_t> exitCode) {
+    if (const auto target = std::exchange(tlsExitCallback_, 0)) {
+        return emulator_.InvokeGuest(call, target, {0, 0, 0, 0}, // DLL_PROCESS_DETACH
+            [this, exitCode](GuestCallContext& resume, uint64_t) {
+                return RunProcessExitCallbacks(resume, exitCode);
+            });
+    }
+    if (!processExitCallbacks_.empty()) {
+        const auto target = processExitCallbacks_.back();
+        processExitCallbacks_.pop_back();
+        return emulator_.InvokeGuest(call, target, {},
+            [this, exitCode](GuestCallContext& resume, uint64_t) {
+                return RunProcessExitCallbacks(resume, exitCode);
+            });
+    }
+    if (exitCode) {
+        emulator_.RequestProcessExit(*exitCode);
+        return true;
+    }
+    return call.Return(0);
+}
+
+bool GuestHeap::AllocateForMalloc(GuestCallContext& call, uint64_t size) {
+    const auto address = Allocate(size);
+    if (address != 0) {
+        return call.Return(address);
+    }
+    if (newMode_ == 0 || newHandler_ == 0) {
+        SetErrno(ErrorNoMemory);
+        return call.Return(0);
+    }
+    return emulator_.InvokeGuest(call, newHandler_, {size, 0, 0, 0},
+        [this, size](GuestCallContext& resume, uint64_t result) {
+            if (static_cast<uint32_t>(result) != 0) {
+                return AllocateForMalloc(resume, size);
+            }
+            SetErrno(ErrorNoMemory);
+            return resume.Return(0);
+        });
 }
 
 bool GuestHeap::Grow(uint64_t minimumSize) {
@@ -312,6 +505,12 @@ bool GuestHeap::CopyString(GuestCallContext& call) {
 }
 
 void GuestHeap::Reset() {
+    newHandler_ = 0;
+    invalidParameterHandler_ = 0;
+    newMode_ = 0;
+    tlsExitCallback_ = 0;
+    processExitCallbacks_.clear();
+    exitTables_.clear();
     for (const uint64_t base : arenas_) {
         emulator_.GetMemory().Release(base);
     }

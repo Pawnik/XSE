@@ -39,6 +39,7 @@
 #include "xse/emulator.hpp"
 
 #include "xse/pe_loader.hpp"
+#include "xse/module_manager.hpp"
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -504,7 +505,7 @@ int InspectPE(const std::filesystem::path& path) {
 
 }
 
-int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
+int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool traceImports) {
     auto ReadFile = [](const std::filesystem::path& file)
         -> std::optional<std::vector<std::byte>> {
         std::ifstream input(file, std::ios::binary | std::ios::ate);
@@ -541,6 +542,7 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
                                : std::filesystem::current_path();
 
     emulator.SetExecutablePath(std::filesystem::absolute(path).lexically_normal());
+    emulator.GetModuleManager().SetDeferredImports(traceImports);
 
     emulator.SetModuleProvider(
         [moduleDirectory, ReadFile](std::string_view name)
@@ -654,7 +656,7 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
               << "\nImage size: 0x" << loaded.imageSize
               << "\nImports: " << std::dec << loaded.imports.size()
               << "\nStack: 0x" << std::hex << stackPointer
-              << std::dec << "\nStarting guest execution...\n";
+              << std::dec << "\nStarting guest execution...\n" << std::flush;
 
     const auto result = emulator.Run(instructionLimit);
     const uint64_t guestRax = cpu.ReadRegister(
@@ -664,7 +666,12 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
 
     std::cout << "\n=== GUEST EXECUTION RESULT ===\n";
     std::cout << "Instructions: " << result.instructionsExecuted << '\n';
-    std::cout << "RAX: 0x" << std::hex << guestRax << std::dec << '\n';
+    const uint64_t rip = cpu.GetRIP();
+    std::cout << "RAX: 0x" << std::hex << guestRax << "\nRIP: 0x" << rip;
+    if (const auto* module = emulator.GetModuleManager().FindImage(rip)) {
+        std::cout << " (" << module->name << "+0x" << rip - module->base << ')';
+    }
+    std::cout << std::dec << '\n' << std::flush;
 
     switch (result.reason) {
     case xse::cpu::StepResult::Halted:
@@ -692,6 +699,20 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
         return 10;
 
     case xse::cpu::StepResult::UnsupportedImport:
+        if (const auto imported = emulator.GetModuleManager().ImportAt(cpu.GetRIP())) {
+            std::cerr << (imported->deferred ? "Unresolved import called: " : "Unsupported import call: ")
+                      << imported->name;
+            uint64_t returnAddress = 0;
+            const auto rsp = cpu.ReadRegister(xse::cpu::GPR::RSP, xse::cpu::RegisterWidth::Qword);
+            if (emulator.GetMemory().Read(rsp, std::as_writable_bytes(std::span(&returnAddress, 1)))) {
+                if (const auto* caller = emulator.GetModuleManager().FindImage(returnAddress)) {
+                    std::cerr << " (return to " << caller->name << "+0x" << std::hex
+                              << returnAddress - caller->base << std::dec << ')';
+                }
+            }
+            std::cerr << '\n';
+            return 5;
+        }
         std::cerr << "Unsupported imported API.\n";
         return 5;
 
@@ -714,7 +735,8 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
 }
 
 int main(int argc, char** argv) {
-    if (argc >= 3 && std::string(argv[1]) == "--run-pe") {
+    if (argc >= 3 && (std::string_view(argv[1]) == "--run-pe" ||
+                      std::string_view(argv[1]) == "--trace-pe")) {
         uint64_t limit = 100000000ull;
 
         if (argc >= 4) {
@@ -731,7 +753,7 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        return RunPE(std::filesystem::path(argv[2]), limit);
+        return RunPE(std::filesystem::path(argv[2]), limit, std::string_view(argv[1]) == "--trace-pe");
     }
 
     if (argc == 3 && std::string(argv[1]) == "--inspect") {

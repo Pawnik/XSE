@@ -20,6 +20,8 @@ struct GuestCallContext {
     bool WriteArgument(uint32_t index, const void* input, uint64_t size);
     bool ReadString(uint64_t address, std::string& output,
                     uint64_t maximumLength = 4096) const;
+    bool ReadString(uint64_t address, std::wstring& output,
+                    uint64_t maximumLength = 4096) const;
 
     bool Return(uint64_t value);
     bool ReturnStatus(int32_t status);

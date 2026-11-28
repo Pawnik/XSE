@@ -44,6 +44,8 @@ private:
     uint64_t processEnvironment_ = 0;
     uint64_t commandLineA_ = 0;
     uint64_t commandLineW_ = 0;
+    uint64_t commandLineEndA_ = 0;
+    uint64_t narrowCrt_ = 0;
     uint64_t threadEnvironmentSize_ = 0;
     std::vector<TlsTemplate> tls_;
     std::vector<Initializer> initializers_;

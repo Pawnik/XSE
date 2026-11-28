@@ -79,8 +79,10 @@ public:
     void SetEntryPoint(uint64_t address);
     cpu::RunResult Run(uint64_t instructionLimit);
     void RequestProcessExit(uint32_t exitCode);
+    void SetCrtErrno(int32_t error);
     bool InvokeGuest(kernel::GuestCallContext& call, uint64_t target,
-                     const std::array<uint64_t, 4>& arguments, GuestContinuation continuation);
+                     const std::array<uint64_t, 4>& arguments, GuestContinuation continuation,
+                     std::span<const uint64_t> stackArguments = {});
     void DiscardGuestCallbacks(uint64_t stackPointer);
     uint64_t SetUnhandledExceptionFilter(uint64_t filter) noexcept;
     uint64_t GetUnhandledExceptionFilter() const noexcept;

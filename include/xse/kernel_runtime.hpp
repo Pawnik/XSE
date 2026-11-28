@@ -59,6 +59,10 @@ class KernelMemory {
 public:
     explicit KernelMemory(memory::GuestMemory& memory);
 
+    bool ConfigureGraphicsAddressSpace(uint32_t configuration);
+    uint64_t ReserveGraphicsAddressSpace(uint64_t size, bool gpuWindow);
+    void Reset() noexcept;
+
     NTSTATUS NtAllocateVirtualMemory(
         uint64_t* baseAddress,
         uint64_t* regionSize,
@@ -102,6 +106,9 @@ public:
 private:
     memory::GuestMemory& memory_;
     std::unordered_map<uint64_t, uint32_t> allocationProtections_;
+    uint64_t graphicsWindowSize_ = 0;
+    uint64_t cpuGraphicsWindow_ = 0;
+    uint64_t gpuGraphicsWindow_ = 0;
 };
 
 class KernelRuntime {

@@ -167,6 +167,8 @@ WaitResultInfo KernelServices::WaitForObject(
         return ConvertWaitResult(
             std::static_pointer_cast<ThreadObject>(object)->Wait(timeoutMilliseconds)
         );
+    case ObjectType::RegistryKey:
+        return {STATUS_INVALID_HANDLE, 0};
     }
 
     return {STATUS_INVALID_PARAMETER, 0};
@@ -197,7 +199,7 @@ WaitResultInfo KernelServices::WaitForMultipleObjects(
     for (uint32_t i = 0; i < count; ++i) {
         auto object = objects_.Reference(handles[i]);
 
-        if (!object) {
+        if (!object || object->Type() == ObjectType::RegistryKey) {
             return {STATUS_INVALID_HANDLE, i};
         }
 
@@ -242,6 +244,8 @@ WaitResultInfo KernelServices::WaitForMultipleObjects(
             case ObjectType::Thread:
                 signaled = std::static_pointer_cast<ThreadObject>(objects[i])->ExitCode().has_value();
                 break;
+            case ObjectType::RegistryKey:
+                return {STATUS_INVALID_HANDLE, i};
             }
 
             if (signaled) {

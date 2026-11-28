@@ -135,6 +135,7 @@ public:
 
     std::vector<PageSnapshot> SnapshotPages() const;
     std::vector<PageMetadata> SnapshotPageMetadata() const;
+    std::optional<std::vector<PageMetadata>> PagesChangedSince(uint64_t revision) const;
 
     bool ReadPage(
         uint64_t address,
@@ -142,6 +143,7 @@ public:
     ) const;
 
     uint64_t GetPageVersion(uint64_t address) const;
+    uint64_t GetMemoryRevision() const noexcept { return nextPageVersion_; }
 
     bool CommitPage(
         uint64_t address,
@@ -166,6 +168,7 @@ private:
     static bool AlignUp(uint64_t value, uint64_t alignment, uint64_t& result);
 
     bool IsInsideReservation(uint64_t address, uint64_t size) const;
+    uint64_t RecordPageChange(uint64_t pageNumber) noexcept;
 
     bool ReadInternal(
         uint64_t address,
@@ -177,6 +180,8 @@ private:
     std::map<uint64_t, Page> pages_;
     // Keep versions distinct when an address is released and reused between CPU runs.
     uint64_t nextPageVersion_ = 1;
+    uint64_t firstRevisionAfterUnmap_ = 1;
+    std::array<uint64_t, 1024> recentlyChangedPages_{};
 };
 
 }

@@ -64,6 +64,15 @@ GuestLibraryRuntime::GuestLibraryRuntime(Emulator& emulator, KernelThreadManager
         modules.RegisterSystemImport(library, "GetProcAddress", [this](GuestCallContext& call) {
             return GetProcAddress(call);
         });
+        modules.RegisterSystemImport(library, "DisableThreadLibraryCalls", [this](GuestCallContext& call) {
+            auto& manager = emulator_.GetModuleManager();
+            const auto base = call.Argument(0);
+            if (manager.DisableThreadNotifications(base)) {
+                return call.Return(1);
+            }
+            const auto* module = manager.FindByBase(base);
+            return Fail(call, module && module->isDll ? ErrorInvalidParameter : ErrorInvalidHandle);
+        });
 
         for (const bool wide : {false, true}) {
             modules.RegisterSystemImport(library, wide ? "GetModuleHandleW" : "GetModuleHandleA",

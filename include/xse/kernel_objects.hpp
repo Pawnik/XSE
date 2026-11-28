@@ -19,7 +19,8 @@ enum class ObjectType : uint8_t {
     Event,
     Semaphore,
     Mutant,
-    Thread
+    Thread,
+    RegistryKey
 };
 
 enum class WaitResult : uint8_t {

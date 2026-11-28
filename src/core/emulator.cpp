@@ -67,9 +67,14 @@ void Emulator::RequestProcessExit(uint32_t exitCode) {
     guestThreads_->RequestProcessExit(exitCode);
 }
 
+void Emulator::SetCrtErrno(int32_t error) {
+    guestHeap_->SetErrno(error);
+}
+
 bool Emulator::InvokeGuest(kernel::GuestCallContext& call, uint64_t target,
-                           const std::array<uint64_t, 4>& arguments, GuestContinuation continuation) {
-    return guestThreads_->InvokeGuest(call, target, arguments, std::move(continuation));
+                           const std::array<uint64_t, 4>& arguments, GuestContinuation continuation,
+                           std::span<const uint64_t> stackArguments) {
+    return guestThreads_->InvokeGuest(call, target, arguments, std::move(continuation), stackArguments);
 }
 
 void Emulator::DiscardGuestCallbacks(uint64_t stackPointer) {
@@ -157,6 +162,7 @@ void Emulator::Reset() {
     guestHeap_->Reset();
     unhandledExceptionFilter_ = 0;
     guestThreads_->Reset();
+    kernelRuntime_.Memory().Reset();
     cpuState_.Reset();
     memory_.Clear();
 }

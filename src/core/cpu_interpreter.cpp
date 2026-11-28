@@ -151,90 +151,79 @@ bool CPUInterpreter::SyncMemoryToEngine() {
     if (!engine_) {
         return false;
     }
-
-    const auto pages = memory_.SnapshotPageMetadata();
-
-    std::unordered_set<uint64_t> currentPages;
-    currentPages.reserve(pages.size());
-
-    for (const auto& page : pages) {
-        currentPages.insert(page.address);
+    const auto revision = memory_.GetMemoryRevision();
+    if (revision == synchronizedMemoryRevision_) {
+        return true;
     }
 
-    for (auto it = mappedPages_.begin(); it != mappedPages_.end();) {
-        const uint64_t address = *it;
+    auto changed = memory_.PagesChangedSince(synchronizedMemoryRevision_);
+    if (!changed) {
+        changed = memory_.SnapshotPageMetadata();
 
-        if (!currentPages.contains(address)) {
-            if (uc_mem_unmap(
-                engine_,
-                address,
-                memory::GuestMemory::PAGE_SIZE
-            ) != UC_ERR_OK) {
-                return false;
+        std::unordered_set<uint64_t> currentPages;
+        currentPages.reserve(changed->size());
+        for (const auto& page : *changed) {
+            currentPages.insert(page.address);
+        }
+
+        for (auto it = mappedPages_.begin(); it != mappedPages_.end();) {
+            const uint64_t address = *it;
+            if (currentPages.contains(address)) {
+                ++it;
+                continue;
             }
 
+            if (uc_mem_unmap(engine_, address, memory::GuestMemory::PAGE_SIZE) != UC_ERR_OK) {
+                return false;
+            }
             pageVersions_.erase(address);
             pagePermissions_.erase(address);
             dirtyPages_.erase(address);
             it = mappedPages_.erase(it);
-        } else {
-            ++it;
         }
     }
+    const auto& pages = *changed;
 
     std::array<std::byte, memory::GuestMemory::PAGE_SIZE> buffer{};
 
-    for (const auto& page : pages) {
+    for (size_t index = 0; index < pages.size(); ++index) {
+        const auto& page = pages[index];
         const uint64_t address = page.address;
         const auto versionIt = pageVersions_.find(address);
         const bool alreadyMapped = versionIt != pageVersions_.end();
 
         if (!alreadyMapped) {
-            if (!memory_.ReadPage(address, buffer)) {
+            size_t end = index + 1;
+            while (end < pages.size() && pages[end].permissions == page.permissions &&
+                   pages[end].address - pages[end - 1].address == buffer.size() &&
+                   !pageVersions_.contains(pages[end].address)) {
+                ++end;
+            }
+            const size_t size = (end - index) * buffer.size();
+            if (uc_mem_map(engine_, address, size, UC_PROT_ALL) != UC_ERR_OK) {
                 return false;
             }
-
-            if (uc_mem_map(
-                engine_,
-                address,
-                memory::GuestMemory::PAGE_SIZE,
-                UC_PROT_ALL
-            ) != UC_ERR_OK) {
+            for (size_t next = index; next < end; ++next) {
+                const uint64_t nextAddress = pages[next].address;
+                if (!memory_.ReadPage(nextAddress, buffer) ||
+                    uc_mem_write(engine_, nextAddress, buffer.data(), buffer.size()) != UC_ERR_OK) {
+                    uc_mem_unmap(engine_, address, size);
+                    return false;
+                }
+            }
+            if (uc_mem_protect(engine_, address, size,
+                               ConvertPermissions(page.permissions)) != UC_ERR_OK) {
+                uc_mem_unmap(engine_, address, size);
                 return false;
             }
-
-            if (uc_mem_write(
-                engine_,
-                address,
-                buffer.data(),
-                buffer.size()
-            ) != UC_ERR_OK) {
-                uc_mem_unmap(
-                    engine_,
-                    address,
-                    memory::GuestMemory::PAGE_SIZE
-                );
-                return false;
+            for (size_t next = index; next < end; ++next) {
+                const auto& mapped = pages[next];
+                mappedPages_.push_back(mapped.address);
+                pageVersions_.emplace(mapped.address, mapped.version);
+                pagePermissions_[mapped.address] = mapped.permissions;
+                dirtyPages_.erase(mapped.address);
             }
-
-            if (uc_mem_protect(
-                engine_,
-                address,
-                memory::GuestMemory::PAGE_SIZE,
-                ConvertPermissions(page.permissions)
-            ) != UC_ERR_OK) {
-                uc_mem_unmap(
-                    engine_,
-                    address,
-                    memory::GuestMemory::PAGE_SIZE
-                );
-                return false;
-            }
-
-            mappedPages_.push_back(address);
-            pageVersions_.emplace(address, page.version);
-            pagePermissions_[address] = page.permissions;
-            dirtyPages_.erase(address);
+            index = end - 1;
             continue;
         }
 
@@ -282,6 +271,7 @@ bool CPUInterpreter::SyncMemoryToEngine() {
         }
     }
 
+    synchronizedMemoryRevision_ = revision;
     return true;
 }
 
@@ -294,6 +284,7 @@ bool CPUInterpreter::SyncMemoryFromEngine() {
         return true;
     }
 
+    const bool memoryWasSynchronized = synchronizedMemoryRevision_ == memory_.GetMemoryRevision();
     std::array<std::byte, memory::GuestMemory::PAGE_SIZE> buffer{};
 
     for (const uint64_t address : dirtyPages_) {
@@ -324,6 +315,9 @@ bool CPUInterpreter::SyncMemoryFromEngine() {
     }
 
     dirtyPages_.clear();
+    if (memoryWasSynchronized) {
+        synchronizedMemoryRevision_ = memory_.GetMemoryRevision();
+    }
     return true;
 }
 
@@ -432,7 +426,7 @@ void CPUInterpreter::CodeHook(
             return;
         }
 
-        self->importDispatched_ = true;
+        self->instructionHandled_ = true;
         uc_emu_stop(engine);
         return;
     }
@@ -451,7 +445,18 @@ void CPUInterpreter::CodeHook(
         return;
     }
 
-    if (opcode == 0xF4) {
+    if (opcode == 0xC4 || opcode == 0xC5) {
+        const auto result = self->ExecuteVectorInstruction(address);
+        if (result == StepResult::Executed) {
+            self->instructionHandled_ = true;
+            uc_emu_stop(engine);
+        } else if (result == StepResult::MemoryFault) {
+            self->hookStopReason_ = result;
+            self->stopAddress_ = address;
+            self->stopSize_ = size;
+            uc_emu_stop(engine);
+        }
+    } else if (opcode == 0xF4) {
         self->hookStopReason_ = StepResult::Halted;
         self->stopAddress_ = address;
         self->stopSize_ = size;
@@ -579,6 +584,7 @@ void CPUInterpreter::RegisterImportHandler(
 
 void CPUInterpreter::UnregisterImportHandler(uint64_t address) {
     importHandlers_.erase(address);
+    importStubs_.erase(address);
 }
 
 StepResult CPUInterpreter::Step() {
@@ -609,7 +615,7 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
     stopAddress_ = 0;
     stopSize_ = 0;
     hookStopReason_ = StepResult::Executed;
-    importDispatched_ = false;
+    instructionHandled_ = false;
     yieldRequested_ = false;
 
     while (instructionsExecuted_ < maximumInstructions) {
@@ -666,11 +672,11 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
             return result;
         }
 
-        if (importDispatched_) {
+        if (instructionHandled_) {
             if (yieldRequested_) {
                 return {StepResult::Yielded, instructionsExecuted_};
             }
-            importDispatched_ = false;
+            instructionHandled_ = false;
             continue;
         }
 

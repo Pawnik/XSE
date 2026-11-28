@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <functional>
 #include <string>
 #include <unordered_set>
@@ -57,6 +58,55 @@ struct ThreadEnvironment {
     uint64_t process = 0;
     uint32_t lastError = 0;
     uint32_t ownedCriticalSections = 0;
+};
+
+struct CrtStream {
+    uint64_t buffer = 0;
+    uint64_t cursor = 0;
+    int32_t count = 0;
+};
+
+struct CrtLocaleConversion {
+    std::array<uint64_t, 10> narrowStrings{};
+    std::array<int8_t, 8> monetaryFields{};
+    std::array<uint64_t, 8> wideStrings{};
+};
+static_assert(sizeof(CrtLocaleConversion) == 152);
+
+constexpr std::array<uint16_t, 257> MakeCtypeTable() {
+    constexpr uint16_t Upper = 0x01, Lower = 0x02, Digit = 0x04, Space = 0x08;
+    constexpr uint16_t Punct = 0x10, Control = 0x20, Blank = 0x40, Hex = 0x80;
+    std::array<uint16_t, 257> table{};
+    for (int c = 0; c < 32; ++c) table[c + 1] = Control;
+    for (int c = '\t'; c <= '\r'; ++c) table[c + 1] |= Space;
+    table[' ' + 1] = Space | Blank;
+    for (int c = '!'; c <= '~'; ++c) table[c + 1] = Punct;
+    for (int c = '0'; c <= '9'; ++c) table[c + 1] = Digit | Hex;
+    for (int c = 'A'; c <= 'Z'; ++c) table[c + 1] = Upper | (c <= 'F' ? Hex : 0);
+    for (int c = 'a'; c <= 'z'; ++c) table[c + 1] = Lower | (c <= 'f' ? Hex : 0);
+    table[127 + 1] = Control;
+    return table;
+}
+
+struct NarrowCrt {
+    static constexpr size_t StandardStreamCount = 3;
+    static constexpr size_t LocaleCategoryCount = 6;
+    uint32_t argc = 0;
+    uint32_t padding = 0;
+    uint64_t argv = 0;
+    uint64_t environment = 0;
+    std::array<uint64_t, 2> arguments{};
+    uint64_t environmentTerminator = 0;
+    std::array<CrtStream, StandardStreamCount> standardStreams{};
+    std::array<char, 2> localeName{'C', '\0'};
+    std::array<char, 2> decimalPoint{'.', '\0'};
+    std::array<wchar_t, 2> wideDecimalPoint{L'.', L'\0'};
+    std::array<uint64_t, LocaleCategoryCount> categoryNames{};
+    std::array<uint16_t, 257> characterTypes = MakeCtypeTable();
+    CrtLocaleConversion conversion;
+    uint32_t appType = 0;
+    uint32_t fileMode = 0x4000;
+    uint32_t commitMode = 0;
 };
 
 static_assert(sizeof(wchar_t) == 2);
@@ -119,6 +169,126 @@ GuestEnvironment::GuestEnvironment(Emulator& emulator)
             return call.Return(commandLineW_);
         });
     }
+    modules.RegisterSystemImport("ucrtbase.dll", "_initialize_narrow_environment", [this](GuestCallContext& call) {
+        if (narrowCrt_ == 0 || !Write(call.memory, narrowCrt_ + offsetof(NarrowCrt, environment),
+                narrowCrt_ + offsetof(NarrowCrt, environmentTerminator))) {
+            return call.Return(UINT32_MAX);
+        }
+        return call.Return(0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_configure_narrow_argv", [this](GuestCallContext& call) {
+        const auto mode = static_cast<uint32_t>(call.Argument(0));
+        if (mode > 2 || narrowCrt_ == 0) {
+            emulator_.SetCrtErrno(EINVAL);
+            return call.Return(EINVAL);
+        }
+        uint64_t first = 0;
+        if (!Read(call.memory, narrowCrt_ + offsetof(NarrowCrt, arguments), first)) {
+            return call.Return(EINVAL);
+        }
+        const uint32_t count = mode != 0 && first != 0 ? 1 : 0;
+        const uint64_t argv = mode == 0 ? 0 : narrowCrt_ + offsetof(NarrowCrt, arguments);
+        return Write(call.memory, narrowCrt_ + offsetof(NarrowCrt, argc), count) &&
+            Write(call.memory, narrowCrt_ + offsetof(NarrowCrt, argv), argv) && call.Return(0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "__p___argc", [this](GuestCallContext& call) {
+        return call.Return(narrowCrt_ ? narrowCrt_ + offsetof(NarrowCrt, argc) : 0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "__p___argv", [this](GuestCallContext& call) {
+        return call.Return(narrowCrt_ ? narrowCrt_ + offsetof(NarrowCrt, argv) : 0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "__p__environ", [this](GuestCallContext& call) {
+        return call.Return(narrowCrt_ ? narrowCrt_ + offsetof(NarrowCrt, environment) : 0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_get_narrow_winmain_command_line", [this](GuestCallContext& call) {
+        return call.Return(commandLineEndA_);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "__acrt_iob_func", [this](GuestCallContext& call) {
+        const auto index = static_cast<uint32_t>(call.Argument(0));
+        if (narrowCrt_ == 0 || index >= NarrowCrt::StandardStreamCount) {
+            return call.Return(0);
+        }
+        return call.Return(narrowCrt_ + offsetof(NarrowCrt, standardStreams) + index * sizeof(CrtStream));
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_get_stream_buffer_pointers", [this](GuestCallContext& call) {
+        const uint64_t stream = call.Argument(0);
+        const uint64_t first = narrowCrt_ + offsetof(NarrowCrt, standardStreams);
+        if (narrowCrt_ == 0 || stream < first || stream - first >= sizeof(NarrowCrt::standardStreams) ||
+            (stream - first) % sizeof(CrtStream) != 0) {
+            emulator_.SetCrtErrno(EINVAL);
+            return call.Return(EINVAL);
+        }
+        constexpr std::array offsets{offsetof(CrtStream, buffer), offsetof(CrtStream, cursor),
+                                     offsetof(CrtStream, count)};
+        for (uint32_t index = 0; index < offsets.size(); ++index) {
+            const uint64_t output = call.Argument(index + 1);
+            if (output != 0 && !Write(call.memory, output, stream + offsets[index])) {
+                return false;
+            }
+        }
+        return call.Return(0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "setlocale", [this](GuestCallContext& call) {
+        const auto category = static_cast<uint32_t>(call.Argument(0));
+        if (narrowCrt_ == 0 || category >= NarrowCrt::LocaleCategoryCount) {
+            emulator_.SetCrtErrno(EINVAL);
+            return call.Return(0);
+        }
+        const auto requested = call.Argument(1);
+        if (requested != 0) {
+            std::string name;
+            if (!call.ReadString(requested, name, 256) || (!name.empty() && name != "C")) {
+                return call.Return(0);
+            }
+        }
+        return call.Return(narrowCrt_ + offsetof(NarrowCrt, localeName));
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "localeconv", [this](GuestCallContext& call) {
+        return call.Return(narrowCrt_ ? narrowCrt_ + offsetof(NarrowCrt, conversion) : 0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "__pctype_func", [this](GuestCallContext& call) {
+        return call.Return(narrowCrt_ ? narrowCrt_ + offsetof(NarrowCrt, characterTypes) + sizeof(uint16_t) : 0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "___lc_locale_name_func", [this](GuestCallContext& call) {
+        return call.Return(narrowCrt_ ? narrowCrt_ + offsetof(NarrowCrt, categoryNames) : 0);
+    });
+    for (const auto* name : {"___lc_codepage_func", "___lc_collate_cp_func"}) {
+        modules.RegisterSystemImport("ucrtbase.dll", name, [](GuestCallContext& call) { return call.Return(0); });
+    }
+    modules.RegisterSystemImport("ucrtbase.dll", "___mb_cur_max_func",
+        [](GuestCallContext& call) { return call.Return(1); });
+    modules.RegisterSystemImport("ucrtbase.dll", "_set_app_type", [this](GuestCallContext& call) {
+        const auto type = static_cast<uint32_t>(call.Argument(0));
+        return narrowCrt_ != 0 && Write(call.memory, narrowCrt_ + offsetof(NarrowCrt, appType), type) &&
+            call.Return(0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_query_app_type", [this](GuestCallContext& call) {
+        uint32_t type = 0;
+        return narrowCrt_ != 0 && Read(call.memory, narrowCrt_ + offsetof(NarrowCrt, appType), type) &&
+            call.Return(type);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_set_fmode", [this](GuestCallContext& call) {
+        const auto mode = static_cast<uint32_t>(call.Argument(0));
+        if (mode != 0x4000 && mode != 0x8000 && mode != 0x10000) { // _O_TEXT, _O_BINARY, _O_WTEXT
+            emulator_.SetCrtErrno(EINVAL);
+            return call.Return(EINVAL);
+        }
+        return narrowCrt_ != 0 && Write(call.memory, narrowCrt_ + offsetof(NarrowCrt, fileMode), mode) &&
+            call.Return(0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "_get_fmode", [this](GuestCallContext& call) {
+        const auto output = call.Argument(0);
+        if (output == 0) {
+            emulator_.SetCrtErrno(EINVAL);
+            return call.Return(EINVAL);
+        }
+        uint32_t mode = 0;
+        return narrowCrt_ != 0 && Read(call.memory, narrowCrt_ + offsetof(NarrowCrt, fileMode), mode) &&
+            Write(call.memory, output, mode) && call.Return(0);
+    });
+    modules.RegisterSystemImport("ucrtbase.dll", "__p__commode", [this](GuestCallContext& call) {
+        return call.Return(narrowCrt_ ? narrowCrt_ + offsetof(NarrowCrt, commitMode) : 0);
+    });
 }
 
 void GuestEnvironment::SetExecutablePath(std::filesystem::path path) {
@@ -159,6 +329,7 @@ bool GuestEnvironment::Initialize() {
     std::vector<TlsTemplate> tls;
     std::vector<uint64_t> indexAddresses;
     std::vector<Initializer> initializers;
+    size_t executableTlsIndex = 0;
     for (const auto* module : orderedModules) {
         if (module->tls) {
             const auto& directory = *module->tls;
@@ -179,6 +350,9 @@ bool GuestEnvironment::Initialize() {
             entry.data.resize(static_cast<size_t>(rawSize));
             if (rawSize != 0 && !memory.Read(directory.startAddressOfRawData, entry.data)) {
                 return false;
+            }
+            if (module->base == executableBase_) {
+                executableTlsIndex = tls.size();
             }
             tls.push_back(std::move(entry));
             indexAddresses.push_back(directory.addressOfIndex);
@@ -213,6 +387,13 @@ bool GuestEnvironment::Initialize() {
         }
     }
 
+    // The main image owns slot zero. Dependency order still governs callbacks.
+    if (executableTlsIndex != 0) {
+        const auto mainTemplate = tls.begin() + executableTlsIndex;
+        std::rotate(tls.begin(), mainTemplate, mainTemplate + 1);
+        const auto mainIndex = indexAddresses.begin() + executableTlsIndex;
+        std::rotate(indexAddresses.begin(), mainIndex, mainIndex + 1);
+    }
     uint64_t threadSize = TebSize + tls.size() * sizeof(uint64_t);
     for (auto& entry : tls) {
         entry.offset = AlignUp(threadSize, entry.alignment);
@@ -230,7 +411,8 @@ bool GuestEnvironment::Initialize() {
     }
     const auto imagePath = path.wstring();
     auto commandLine = imagePath;
-    auto utf8 = path.u8string();
+    const auto argument = path.u8string();
+    auto utf8 = argument;
     if (imagePath.find_first_of(L" \t") != std::wstring::npos) {
         commandLine = L'"' + commandLine + L'"';
         utf8 = u8'"' + utf8 + u8'"';
@@ -243,7 +425,10 @@ bool GuestEnvironment::Initialize() {
     const uint64_t imagePathOffset = parameterOffset + sizeof(ProcessParameters);
     const uint64_t commandLineOffset = imagePathOffset + (imagePath.size() + 1) * sizeof(wchar_t);
     const uint64_t commandLineAOffset = commandLineOffset + (commandLine.size() + 1) * sizeof(wchar_t);
-    const uint64_t base = Allocate(memory, commandLineAOffset + utf8.size() + 1);
+    const uint64_t commandLineEnd = commandLineAOffset + utf8.size();
+    const uint64_t crtOffset = AlignUp(commandLineEnd + 1, 8);
+    const uint64_t argumentOffset = crtOffset + sizeof(NarrowCrt);
+    const uint64_t base = Allocate(memory, argumentOffset + argument.size() + 1);
     if (base == 0) {
         return false;
     }
@@ -253,11 +438,21 @@ bool GuestEnvironment::Initialize() {
     ProcessParameters parameters;
     parameters.imagePath = Describe(imagePath, base + imagePathOffset);
     parameters.commandLine = Describe(commandLine, base + commandLineOffset);
+    NarrowCrt crt;
+    crt.arguments[0] = argument.empty() ? 0 : base + argumentOffset;
+    const uint64_t crtAddress = base + crtOffset;
+    crt.conversion.narrowStrings.fill(crtAddress + offsetof(NarrowCrt, decimalPoint) + 1);
+    crt.conversion.narrowStrings.front() = crtAddress + offsetof(NarrowCrt, decimalPoint);
+    crt.conversion.wideStrings.fill(crtAddress + offsetof(NarrowCrt, wideDecimalPoint) + sizeof(wchar_t));
+    crt.conversion.wideStrings.front() = crtAddress + offsetof(NarrowCrt, wideDecimalPoint);
+    crt.conversion.monetaryFields.fill(INT8_MAX);
 
     if (!Write(memory, base, peb) || !Write(memory, peb.parameters, parameters) ||
         !WriteText(memory, parameters.imagePath.buffer, imagePath) ||
         !WriteText(memory, parameters.commandLine.buffer, commandLine) ||
-        !WriteText(memory, base + commandLineAOffset, utf8)) {
+        !WriteText(memory, base + commandLineAOffset, utf8) ||
+        !Write(memory, base + crtOffset, crt) ||
+        !WriteText(memory, base + argumentOffset, argument)) {
         memory.Release(base);
         return false;
     }
@@ -271,6 +466,8 @@ bool GuestEnvironment::Initialize() {
     processEnvironment_ = base;
     commandLineW_ = parameters.commandLine.buffer;
     commandLineA_ = base + commandLineAOffset;
+    commandLineEndA_ = base + commandLineEnd;
+    narrowCrt_ = base + crtOffset;
     threadEnvironmentSize_ = threadSize;
     tls_ = std::move(tls);
     initializers_ = std::move(initializers);
@@ -320,6 +517,8 @@ void GuestEnvironment::Reset() {
     processEnvironment_ = 0;
     commandLineA_ = 0;
     commandLineW_ = 0;
+    commandLineEndA_ = 0;
+    narrowCrt_ = 0;
     threadEnvironmentSize_ = 0;
     tls_.clear();
     initializers_.clear();

@@ -218,6 +218,35 @@ bool TestVirtualImports() {
     return ok;
 }
 
+bool TestDeferredImports() {
+    using namespace xse::cpu;
+    using xse::memory::MemoryPermission;
+    xse::Emulator emulator;
+    auto& modules = emulator.GetModuleManager();
+    modules.SetDeferredImports(true);
+    auto file = MakeTestPE("missing.dll");
+    CallFirstImport(file);
+    const auto loaded = emulator.LoadExecutable("app.exe", file);
+    if (!Check(loaded.success && loaded.imports.size() == 2, loaded.error.c_str())) {
+        return false;
+    }
+    constexpr uint64_t Stack = 0x00007FFF00000000ull;
+    constexpr uint64_t Page = xse::memory::GuestMemory::PAGE_SIZE;
+    if (!Check(emulator.MapMemory(Stack, Page, MemoryPermission::Read | MemoryPermission::Write),
+               "map stack for deferred import")) {
+        return false;
+    }
+    auto& cpu = emulator.GetCPUState();
+    cpu.WriteRegister(GPR::RSP, RegisterWidth::Qword, Stack + Page - 8);
+    const auto result = emulator.Run(20);
+    const auto name = modules.ImportAt(cpu.GetRIP());
+    const auto ordinal = modules.ImportAt(loaded.imports[1].resolvedAddress);
+    return Check(result.reason == StepResult::UnsupportedImport && name && name->deferred &&
+                 name->name == "missing.dll!TestFunction", "stop at first called deferred import") &&
+           Check(ordinal && ordinal->deferred && ordinal->name == "missing.dll!#7", "identify deferred ordinal") &&
+           Check(!modules.Resolve("missing.dll", "TestFunction"), "dynamic lookup rejects missing import");
+}
+
 bool TestPhysicalImports() {
     xse::Emulator emulator;
     auto& modules = emulator.GetModuleManager();
@@ -407,6 +436,7 @@ int main() {
     ok &= Check(!wrongMachineResult.success, "non-AMD64 PE rejected");
 
     ok &= TestVirtualImports();
+    ok &= TestDeferredImports();
     ok &= TestPhysicalImports();
     ok &= TestReload();
 

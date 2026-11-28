@@ -23,7 +23,8 @@ public:
     void SetExecutablePath(const std::filesystem::path& path);
     void RequestProcessExit(uint32_t exitCode);
     bool InvokeGuest(GuestCallContext& call, uint64_t target, const std::array<uint64_t, 4>& arguments,
-                     std::function<bool(GuestCallContext&, uint64_t)> continuation);
+                     std::function<bool(GuestCallContext&, uint64_t)> continuation,
+                     std::span<const uint64_t> stackArguments = {});
     void DiscardCallbacks(uint64_t stackPointer);
     cpu::RunResult Run(uint64_t instructionLimit);
     void Reset();
@@ -69,16 +70,21 @@ private:
         std::vector<Callback> callbacks;
         std::unordered_map<uint32_t, uint64_t> flsValues;
         bool flsCleanedUp = false;
+        bool perThreadLocale = false;
+        bool explicitExit = false;
     };
 
     void RegisterImports();
     void RegisterSynchronizationImports();
+    bool CreateEvent(GuestCallContext& call);
+    bool ChangeEventState(GuestCallContext& call, bool set);
     void RegisterFlsImports();
     bool FreeFls(GuestCallContext& call);
     bool FinishThreadFls(GuestCallContext& call, Execution& execution, uint32_t exitCode);
     bool RunFlsCallbacks(GuestCallContext& call, std::shared_ptr<FlsCallbacks> callbacks,
                          size_t next, std::function<bool(GuestCallContext&)> finish);
-    bool CreateThread(GuestCallContext& call);
+    bool CreateThread(GuestCallContext& call, bool fromCrt = false);
+    bool ExitThread(GuestCallContext& call);
     bool AdjustSuspendCount(GuestCallContext& call, bool suspend);
     bool WaitForSingleObject(GuestCallContext& call);
     bool GetExitCodeThread(GuestCallContext& call);
@@ -109,6 +115,7 @@ private:
     GuestEnvironment environment_;
     std::unordered_map<ThreadId, Execution> executions_;
     std::unordered_map<uint64_t, CriticalSection> criticalSections_;
+    std::shared_ptr<MutantObject> localeLock_;
     std::array<std::optional<FlsSlot>, 128> flsSlots_;
     ThreadId entryThread_ = 0;
     ThreadId activeThread_ = 0;

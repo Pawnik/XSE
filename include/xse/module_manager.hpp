@@ -29,6 +29,7 @@ struct LoadedModule {
     uint64_t stackCommit = 0;
     uint32_t referenceCount = 0; // Explicit loads. Dependency edges are tracked separately.
     bool isDll = false;
+    bool threadNotificationsDisabled = false;
     uint64_t loadOrder = 0;
     std::optional<TLSMetadata> tls;
 
@@ -36,6 +37,11 @@ struct LoadedModule {
     std::vector<std::string> dependencies;
     uint32_t runtimeFunctionRva = 0;
     std::vector<RuntimeFunction> runtimeFunctions;
+};
+
+struct ImportThunkInfo {
+    std::string name;
+    bool deferred;
 };
 
 class ModuleManager {
@@ -46,6 +52,8 @@ public:
     ModuleManager& operator=(const ModuleManager&) = delete;
 
     void SetModuleProvider(ModuleProvider provider);
+    void SetDeferredImports(bool enabled) noexcept;
+    std::optional<ImportThunkInfo> ImportAt(uint64_t address) const;
 
     bool RegisterApiSet(std::string_view contract, std::string_view host);
     bool RegisterSystemImport(
@@ -64,6 +72,7 @@ public:
     );
 
     bool UnloadModule(std::string_view name);
+    bool DisableThreadNotifications(uint64_t imageBase);
     LoadResult LoadProvidedLibrary(std::string_view library);
     std::optional<std::string> SystemLibrary(std::string_view library) const;
 
@@ -99,7 +108,7 @@ private:
         unsigned depth
     );
 
-    std::optional<uint64_t> ResolveImportThunk(std::string key);
+    std::optional<uint64_t> ResolveImportThunk(std::string key, bool deferred = false);
     void RollbackThunks(size_t count);
     void RollbackModules(size_t count);
     LoadedModule* FindLoaded(const std::string& name);
@@ -118,6 +127,7 @@ private:
 
     Emulator& emulator_;
     ModuleProvider provider_;
+    bool deferImports_ = false;
     std::vector<LoadedModule> modules_;
     uint64_t nextLoadOrder_ = 1;
     std::unordered_map<std::string, std::string> apiSets_;

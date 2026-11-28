@@ -2,7 +2,7 @@
 
 **XSE** is an experimental Xbox Series X|S emulation project focused on executing Xbox game binaries in a Windows environment.
 
-> **Overall estimated progress: 15%.**
+> **Overall estimated progress: 40%.**
 
 The project is in an early development stage. Its current focus is guest CPU execution, executable loading, kernel services, memory management, and the foundations of Xbox graphics support.
 

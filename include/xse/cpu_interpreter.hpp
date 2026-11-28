@@ -10,6 +10,7 @@
 #include <unicorn/unicorn.h>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -24,18 +25,28 @@ enum class StepResult {
     MemoryFault,
     AddressOverflow,
     InstructionLimit,
-    UnsupportedImport
+    UnsupportedImport,
+    Yielded,
+    Waiting,
+    Exited,
+    InitializationFailed
 };
 
 struct RunResult {
     StepResult reason = StepResult::Executed;
     uint64_t instructionsExecuted = 0;
+    uint32_t exitCode = 0;
 };
 
 class CPUInterpreter {
 public:
     using ImportHandler =
         std::function<bool(CPUState&, memory::GuestMemory&)>;
+
+    struct ContextDeleter {
+        void operator()(uc_context* context) const noexcept;
+    };
+    using NativeContext = std::unique_ptr<uc_context, ContextDeleter>;
 
     CPUInterpreter(
         CPUState& state,
@@ -47,8 +58,10 @@ public:
     CPUInterpreter(const CPUInterpreter&) = delete;
     CPUInterpreter& operator=(const CPUInterpreter&) = delete;
 
-    StepResult Step();    void RegisterImportApi(std::string name, kernel::ImportDispatcher::Handler handler);
+    StepResult Step();
+    void RegisterImportApi(std::string name, kernel::ImportDispatcher::Handler handler);
     bool UnregisterImportApi(std::string_view name);
+    bool HasImportApi(std::string_view name) const;
     bool RegisterNamedImport(uint64_t address, std::string name);
 
     void RegisterImportStub(uint64_t address);
@@ -56,6 +69,11 @@ public:
     void UnregisterImportHandler(uint64_t address);
 
     RunResult Run(uint64_t maximumInstructions);
+    bool SaveContext(NativeContext& context);
+    bool RestoreContext(const NativeContext& context);
+    bool ReadRegister(int id, std::span<std::byte> output) const;
+    bool WriteRegister(int id, std::span<const std::byte> input);
+    void RequestYield() noexcept;
 
 private:
     kernel::ImportDispatcher importDispatcher_;
@@ -91,6 +109,7 @@ bool SyncMemoryToEngine();
     memory::GuestMemory& memory_;
 
     uc_engine* engine_ = nullptr;
+    NativeContext initialContext_;
     uc_hook codeHook_ = 0;
 
     uc_hook memoryWriteHook_{};
@@ -107,6 +126,7 @@ bool SyncMemoryToEngine();
 
     StepResult hookStopReason_ = StepResult::Executed;
     bool importDispatched_ = false;
+    bool yieldRequested_ = false;
 };
 
 }

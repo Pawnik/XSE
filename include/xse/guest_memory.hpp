@@ -154,7 +154,7 @@ private:
     struct Page {
         std::array<std::byte, PAGE_SIZE> bytes{};
         MemoryPermission permissions = MemoryPermission::None;
-        uint64_t version = 1;
+        uint64_t version = 0;
     };
 
     struct Reservation {
@@ -175,6 +175,8 @@ private:
 
     std::map<uint64_t, Reservation> reservations_;
     std::map<uint64_t, Page> pages_;
+    // Keep versions distinct when an address is released and reused between CPU runs.
+    uint64_t nextPageVersion_ = 1;
 };
 
 }

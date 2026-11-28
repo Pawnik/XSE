@@ -270,6 +270,38 @@ uint32_t MutantObject::RecursionCount() const {
     return recursionCount_;
 }
 
+ThreadObject::ThreadObject(GuestThreadId id)
+    : KernelObject(ObjectType::Thread), id_(id) {
+}
+
+GuestThreadId ThreadObject::Id() const noexcept {
+    return id_;
+}
+
+std::optional<uint32_t> ThreadObject::ExitCode() const {
+    std::lock_guard lock(mutex_);
+    return exitCode_;
+}
+
+void ThreadObject::Complete(uint32_t code) {
+    {
+        std::lock_guard lock(mutex_);
+        exitCode_ = code;
+    }
+    condition_.notify_all();
+}
+
+WaitResult ThreadObject::Wait(uint64_t timeoutMilliseconds) {
+    std::unique_lock lock(mutex_);
+    return WaitCondition(condition_, lock, timeoutMilliseconds,
+        [&] { return exitCode_.has_value(); });
+}
+
+void KernelObjectManager::Reset() {
+    std::lock_guard lock(mutex_);
+    handles_.clear();
+}
+
 GuestHandle KernelObjectManager::EncodeHandle(
     uint32_t index,
     uint32_t generation
@@ -286,7 +318,8 @@ uint32_t KernelObjectManager::DecodeGeneration(GuestHandle handle) {
 }
 
 GuestHandle KernelObjectManager::Insert(
-    std::shared_ptr<KernelObject> object
+    std::shared_ptr<KernelObject> object,
+    uint32_t access
 ) {
     if (!object) {
         return 0;
@@ -311,6 +344,7 @@ GuestHandle KernelObjectManager::Insert(
     HandleEntry entry;
     entry.object = std::move(object);
     entry.generation = 1;
+    entry.access = access;
 
     handles_.emplace(index, std::move(entry));
     return EncodeHandle(index, 1);
@@ -351,7 +385,8 @@ GuestHandle KernelObjectManager::CreateMutant(std::string name) {
 }
 
 std::shared_ptr<KernelObject> KernelObjectManager::Reference(
-    GuestHandle handle
+    GuestHandle handle,
+    uint32_t* access
 ) const {
     if (handle == 0) {
         return {};
@@ -369,6 +404,9 @@ std::shared_ptr<KernelObject> KernelObjectManager::Reference(
         return {};
     }
 
+    if (access) {
+        *access = it->second.access;
+    }
     return it->second.object;
 }
 
@@ -401,13 +439,14 @@ bool KernelObjectManager::Duplicate(
         return false;
     }
 
-    const auto object = Reference(source);
+    uint32_t access = 0;
+    const auto object = Reference(source, &access);
 
     if (!object) {
         return false;
     }
 
-    *destination = Insert(object);
+    *destination = Insert(object, access);
     return *destination != 0;
 }
 

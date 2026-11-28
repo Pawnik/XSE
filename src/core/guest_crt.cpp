@@ -22,6 +22,9 @@
 #include <cctype>
 #include <cerrno>
 #include "xse/import_dispatcher.hpp"
+#include "xse/module_manager.hpp"
+#include <array>
+#include <string_view>
 
 #include <cerrno>
 #include <cctype>
@@ -168,12 +171,47 @@ void Register(
     const char* name,
     ImportHandler handler
 ) {
+    auto& modules = emulator.GetModuleManager();
+    modules.RegisterSystemImport("ucrtbase.dll", name, handler);
+    constexpr std::array<std::string_view, 6> vcruntimeExports{
+        "memchr", "memcmp", "memcpy", "memmove", "memset", "strchr"
+    };
+    if (std::ranges::find(vcruntimeExports, name) != vcruntimeExports.end()) {
+        modules.RegisterSystemImport("vcruntime140.dll", name, handler);
+    }
     emulator.RegisterImportApi(name, std::move(handler));
 }
 
 }
 
 void RegisterGuestCRT(Emulator& emulator) {
+    auto& modules = emulator.GetModuleManager();
+    for (const auto* contract : {
+        "api-ms-win-crt-convert-l1-1-0",
+        "api-ms-win-crt-filesystem-l1-1-0",
+        "api-ms-win-crt-heap-l1-1-0",
+        "api-ms-win-crt-locale-l1-1-0",
+        "api-ms-win-crt-math-l1-1-0",
+        "api-ms-win-crt-runtime-l1-1-0",
+        "api-ms-win-crt-stdio-l1-1-0",
+        "api-ms-win-crt-string-l1-1-0",
+        "api-ms-win-crt-time-l1-1-0",
+        "api-ms-win-crt-utility-l1-1-0"
+    }) {
+        modules.RegisterApiSet(contract, "ucrtbase.dll");
+    }
+
+    const auto abort = [&emulator](GuestCallContext&) {
+        emulator.RequestProcessExit(3);
+        return true;
+    };
+    Register(emulator, "abort", abort);
+    Register(emulator, "terminate", abort);
+    Register(emulator, "_exit", [&emulator](GuestCallContext& call) {
+        emulator.RequestProcessExit(static_cast<uint32_t>(call.Argument(0)));
+        return true;
+    });
+
     Register(emulator, "memcpy", [](GuestCallContext& c) {
         const uint64_t dst = c.Argument(0);
         const uint64_t src = c.Argument(1);

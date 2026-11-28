@@ -234,6 +234,7 @@ bool GuestMemory::Commit(
         for (uint64_t i = 0; i < pageCount; ++i) {
             Page page{};
             page.permissions = permissions;
+            page.version = nextPageVersion_++;
 
             const auto [it, inserted] =
                 pages_.emplace(firstPage + i, std::move(page));
@@ -345,7 +346,7 @@ bool GuestMemory::Protect(
     for (uint64_t i = 0; i < pageCount; ++i) {
         Page& page = pages_.at(firstPage + i);
         page.permissions = permissions;
-        ++page.version;
+        page.version = nextPageVersion_++;
     }
 
     return true;
@@ -533,7 +534,7 @@ bool GuestMemory::Write(
             page.bytes.data() + pageOffset
         );
 
-        ++page.version;
+        page.version = nextPageVersion_++;
         copied += chunkSize;
     }
 
@@ -628,7 +629,7 @@ bool GuestMemory::CommitPage(
     }
 
     it->second.bytes = bytes;
-    ++it->second.version;
+    it->second.version = nextPageVersion_++;
     return true;
 }
 

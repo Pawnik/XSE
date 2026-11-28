@@ -40,6 +40,8 @@
 
 #include "xse/pe_loader.hpp"
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -538,6 +540,8 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
         path.has_parent_path() ? path.parent_path()
                                : std::filesystem::current_path();
 
+    emulator.SetExecutablePath(std::filesystem::absolute(path).lexically_normal());
+
     emulator.SetModuleProvider(
         [moduleDirectory, ReadFile](std::string_view name)
             -> std::optional<std::vector<std::byte>> {
@@ -550,7 +554,8 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
         }
     );
 
-    std::cout << "Loading PE: " << path.filename().string() << '\n';
+    std::cout << "XSE PE LOADER\n";
+    std::cout << "Loading: " << path.filename().string() << '\n';
 
     const auto loaded = emulator.LoadExecutable(
         path.filename().string(),
@@ -563,7 +568,7 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
     }
 
     if (loaded.isDll || loaded.entryPoint == 0) {
-        std::cerr << "The supplied PE is not an executable image.\n";
+        std::cerr << "Invalid executable entry point.\n";
         return 2;
     }
 
@@ -587,15 +592,16 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
             MemoryPermission::Read |
             MemoryPermission::Write |
             MemoryPermission::Execute)) {
-        std::cerr << "Guest return-trap allocation failed.\n";
+        std::cerr << "Guest return trap allocation failed.\n";
         return 3;
     }
 
     const std::byte haltOpcode{0xF4};
+
     if (!emulator.LoadProgram(
             ReturnTrap,
             std::span<const std::byte>(&haltOpcode, 1))) {
-        std::cerr << "Cannot initialize guest return trap.\n";
+        std::cerr << "Cannot initialize return trap.\n";
         return 3;
     }
 
@@ -603,20 +609,22 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
             ReturnTrap,
             0x1000,
             MemoryPermission::Read | MemoryPermission::Execute)) {
-        std::cerr << "Cannot protect guest return trap.\n";
+        std::cerr << "Cannot protect return trap.\n";
         return 3;
     }
 
-    const uint64_t stackPointer = StackBase + StackSize - 8;
+    // Win64 entry ABI: RSP % 16 == 8 and 32-byte shadow space.
+    const uint64_t stackPointer = StackBase + StackSize - 0x28;
+
     const std::array<std::byte, 8> returnAddress = {
-        static_cast<std::byte>(ReturnTrap & 0xFF),
-        static_cast<std::byte>((ReturnTrap >> 8) & 0xFF),
-        static_cast<std::byte>((ReturnTrap >> 16) & 0xFF),
-        static_cast<std::byte>((ReturnTrap >> 24) & 0xFF),
-        static_cast<std::byte>((ReturnTrap >> 32) & 0xFF),
-        static_cast<std::byte>((ReturnTrap >> 40) & 0xFF),
-        static_cast<std::byte>((ReturnTrap >> 48) & 0xFF),
-        static_cast<std::byte>((ReturnTrap >> 56) & 0xFF)
+        static_cast<std::byte>(ReturnTrap),
+        static_cast<std::byte>(ReturnTrap >> 8),
+        static_cast<std::byte>(ReturnTrap >> 16),
+        static_cast<std::byte>(ReturnTrap >> 24),
+        static_cast<std::byte>(ReturnTrap >> 32),
+        static_cast<std::byte>(ReturnTrap >> 40),
+        static_cast<std::byte>(ReturnTrap >> 48),
+        static_cast<std::byte>(ReturnTrap >> 56)
     };
 
     if (!emulator.GetMemory().Write(stackPointer, returnAddress)) {
@@ -625,9 +633,9 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
     }
 
     auto& cpu = emulator.GetCPUState();
+
     cpu.WriteRegister(xse::cpu::GPR::RSP,
-                      xse::cpu::RegisterWidth::Qword,
-                      stackPointer);
+                      xse::cpu::RegisterWidth::Qword, stackPointer);
     cpu.WriteRegister(xse::cpu::GPR::RCX,
                       xse::cpu::RegisterWidth::Qword, 0);
     cpu.WriteRegister(xse::cpu::GPR::RDX,
@@ -636,42 +644,75 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit) {
                       xse::cpu::RegisterWidth::Qword, 0);
     cpu.WriteRegister(xse::cpu::GPR::R9,
                       xse::cpu::RegisterWidth::Qword, 0);
+    cpu.WriteRegister(xse::cpu::GPR::RAX,
+                      xse::cpu::RegisterWidth::Qword, 0);
     cpu.SetRFLAGS(0x202);
+    cpu.SetRIP(loaded.entryPoint);
 
     std::cout << "Image base: 0x" << std::hex << loaded.imageBase
               << "\nEntry point: 0x" << loaded.entryPoint
-              << "\nStack: 0x" << stackPointer
-              << std::dec << "\nExecuting...\n";
+              << "\nImage size: 0x" << loaded.imageSize
+              << "\nImports: " << std::dec << loaded.imports.size()
+              << "\nStack: 0x" << std::hex << stackPointer
+              << std::dec << "\nStarting guest execution...\n";
 
-    const xse::cpu::RunResult result = emulator.Run(instructionLimit);
+    const auto result = emulator.Run(instructionLimit);
+    const uint64_t guestRax = cpu.ReadRegister(
+        xse::cpu::GPR::RAX,
+        xse::cpu::RegisterWidth::Qword
+    );
 
-    std::cout << "Execution stopped.\n"
-              << "Instructions: " << result.instructionsExecuted << '\n';
+    std::cout << "\n=== GUEST EXECUTION RESULT ===\n";
+    std::cout << "Instructions: " << result.instructionsExecuted << '\n';
+    std::cout << "RAX: 0x" << std::hex << guestRax << std::dec << '\n';
 
     switch (result.reason) {
     case xse::cpu::StepResult::Halted:
-        std::cout << "Result: guest executable returned or halted.\n";
+        if (cpu.GetRIP() == ReturnTrap + 1) {
+            std::cout << "Guest entry point returned successfully.\n";
+            return 0;
+        }
+        std::cout << "Guest executed HLT.\n";
         return 0;
+
     case xse::cpu::StepResult::InstructionLimit:
-        std::cout << "Result: instruction limit reached.\n";
+        std::cerr << "Guest instruction limit reached.\n";
         return 4;
+
+    case xse::cpu::StepResult::Waiting:
+        std::cerr << "Guest has no runnable threads.\n";
+        return 9;
+
+    case xse::cpu::StepResult::Exited:
+        std::cout << "Guest process exited with code " << result.exitCode << ".\n";
+        return static_cast<int32_t>(result.exitCode);
+
+    case xse::cpu::StepResult::InitializationFailed:
+        std::cerr << "Guest process or DLL initialization failed.\n";
+        return 10;
+
     case xse::cpu::StepResult::UnsupportedImport:
-        std::cerr << "Result: unsupported imported API.\n";
+        std::cerr << "Unsupported imported API.\n";
         return 5;
+
     case xse::cpu::StepResult::InvalidOpcode:
-        std::cerr << "Result: invalid instruction.\n";
+        std::cerr << "Invalid guest instruction.\n";
         return 6;
+
     case xse::cpu::StepResult::MemoryFault:
-        std::cerr << "Result: guest memory fault.\n";
+        std::cerr << "Guest memory fault.\n";
         return 7;
+
     case xse::cpu::StepResult::Breakpoint:
-        std::cout << "Result: guest breakpoint.\n";
+        std::cout << "Guest breakpoint.\n";
         return 0;
+
     default:
-        std::cerr << "Result: execution stopped unexpectedly.\n";
+        std::cerr << "Unexpected execution stop.\n";
         return 8;
     }
 }
+
 int main(int argc, char** argv) {
     if (argc >= 3 && std::string(argv[1]) == "--run-pe") {
         uint64_t limit = 100000000ull;

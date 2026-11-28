@@ -25,12 +25,17 @@ struct LoadedModule {
     uint64_t entryPoint = 0;
     uint64_t mappedSize = 0;
     uint32_t imageSize = 0;
-    uint32_t referenceCount = 0;
+    uint64_t stackReserve = 0;
+    uint64_t stackCommit = 0;
+    uint32_t referenceCount = 0; // Explicit loads. Dependency edges are tracked separately.
     bool isDll = false;
     uint64_t loadOrder = 0;
+    std::optional<TLSMetadata> tls;
 
     std::vector<ExportSymbol> exports;
     std::vector<std::string> dependencies;
+    uint32_t runtimeFunctionRva = 0;
+    std::vector<RuntimeFunction> runtimeFunctions;
 };
 
 class ModuleManager {
@@ -42,6 +47,16 @@ public:
 
     void SetModuleProvider(ModuleProvider provider);
 
+    bool RegisterApiSet(std::string_view contract, std::string_view host);
+    bool RegisterSystemImport(
+        std::string_view library, std::string_view name,
+        kernel::ImportDispatcher::Handler handler
+    );
+    bool RegisterSystemImport(
+        std::string_view library, uint16_t ordinal,
+        kernel::ImportDispatcher::Handler handler
+    );
+
     LoadResult LoadModule(
         std::string name,
         std::span<const std::byte> image,
@@ -49,6 +64,15 @@ public:
     );
 
     bool UnloadModule(std::string_view name);
+    LoadResult LoadProvidedLibrary(std::string_view library);
+    std::optional<std::string> SystemLibrary(std::string_view library) const;
+
+    std::optional<uint64_t> Resolve(
+        std::string_view library,
+        std::string_view symbol,
+        uint16_t ordinal = 0,
+        bool byOrdinal = false
+    );
 
     std::optional<uint64_t> Resolve(
         std::string_view library,
@@ -58,39 +82,49 @@ public:
     ) const;
 
     const LoadedModule* Find(std::string_view name) const;
+    const LoadedModule* FindByBase(uint64_t base) const;
+    const LoadedModule* FindImage(uint64_t address) const;
     const std::vector<LoadedModule>& GetModules() const noexcept;
 
     void Reset();
 
 private:
+    using ModuleLookup = std::function<const LoadedModule*(const std::string&)>;
+    using ThunkLookup = std::function<std::optional<uint64_t>(std::string)>;
+
     LoadResult LoadModuleInternal(
         std::string name,
         std::span<const std::byte> image,
         uint64_t requestedBase,
-        bool rootModule,
-        std::vector<std::string>& loadingStack,
-        std::vector<std::string>& transaction
+        unsigned depth
     );
 
-    std::optional<uint64_t> ResolveImportThunk(std::string_view symbol);
-    bool DestroyModule(std::string_view name);
-    bool ReleaseDependency(std::string_view name);
+    std::optional<uint64_t> ResolveImportThunk(std::string key);
+    void RollbackThunks(size_t count);
+    void RollbackModules(size_t count);
+    LoadedModule* FindLoaded(const std::string& name);
+    const LoadedModule* FindLoaded(const std::string& name) const;
+    std::string ResolveLibrary(std::string_view library) const;
 
     std::optional<uint64_t> ResolveInternal(
         std::string_view library,
         std::string_view symbol,
         uint16_t ordinal,
         bool byOrdinal,
-        unsigned depth
+        const ModuleLookup& lookupModule,
+        const ThunkLookup& lookupThunk,
+        unsigned depth = 0
     ) const;
 
     Emulator& emulator_;
     ModuleProvider provider_;
     std::vector<LoadedModule> modules_;
     uint64_t nextLoadOrder_ = 1;
-    uint64_t nextImportThunk_ = 0x0000700000000000ull;
+    std::unordered_map<std::string, std::string> apiSets_;
+    std::unordered_set<std::string> systemLibraries_;
     std::unordered_map<std::string, uint64_t> importThunks_;
-    std::unordered_set<uint64_t> mappedImportThunkPages_;
+    std::vector<std::string> thunkOrder_;
+    std::vector<uint64_t> thunkPages_;
 };
 
 }

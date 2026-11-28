@@ -414,8 +414,8 @@ int main() {
     // Invalid opcode.
     // --------------------------------------------------------
 
-    const std::array<std::byte, 1> invalidProgram{
-        std::byte{0xFF}
+    const std::array<std::byte, 2> invalidProgram{
+        std::byte{0x0F}, std::byte{0x0B} // UD2
     };
 
     CHECK(memory.Write(BASE, invalidProgram));

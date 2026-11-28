@@ -1,9 +1,15 @@
 ﻿#include "xse/kernel_threads.hpp"
 
+#include "xse/guest_memory.hpp"
+
 #include <algorithm>
 #include <limits>
 
 namespace xse::kernel {
+
+namespace {
+constexpr int32_t MaximumPriority = 15;
+}
 
 namespace {
 
@@ -75,10 +81,10 @@ ThreadId KernelThreadManager::CreateThread(
 
     auto record = std::make_shared<ThreadRecord>();
 
-    record->info.state = ThreadState::Ready;
+    record->info.state = info.suspended ? ThreadState::Suspended : ThreadState::Ready;
+    record->info.suspendCount = info.suspended ? 1 : 0;
     record->info.context.rip = info.entryPoint;
-    record->info.context.rflags =
-        cpu::CPUState::RESERVED_RFLAGS_BIT;
+    record->info.context.rflags = 0x202;
 
     record->info.context.gpr[
         static_cast<size_t>(cpu::GPR::RCX)
@@ -87,34 +93,55 @@ ThreadId KernelThreadManager::CreateThread(
     // Windows x64 guest entry stack alignment.
     record->info.context.gpr[
         static_cast<size_t>(cpu::GPR::RSP)
-    ] = alignedTop - sizeof(uint64_t);
+    ] = alignedTop - 0x28;
 
     record->info.stackBase = info.stackBase;
     record->info.stackSize = info.stackSize;
-    record->info.priority = std::clamp(info.priority, -15, 15);
+    record->info.priority = std::clamp(info.priority, -15, MaximumPriority);
     record->info.affinityMask = info.affinityMask;
     record->info.quantumRemaining = DEFAULT_QUANTUM;
 
     std::lock_guard lock(mutex_);
-
-    ThreadId id = nextThreadId_++;
-
-    if (id == 0) {
-        id = nextThreadId_++;
+    if (!info.suspended) {
+        MakeReadyLocked(*record);
     }
+    return InsertLocked(std::move(record));
+}
 
-    while (threads_.contains(id)) {
-        id = nextThreadId_++;
+ThreadId KernelThreadManager::AdoptCurrentThread(const cpu::CPUState& state) {
+    auto record = std::make_shared<ThreadRecord>();
+    record->info.context.Capture(state);
+    record->info.state = ThreadState::Running;
+    record->info.quantumRemaining = DEFAULT_QUANTUM;
 
-        if (id == 0) {
-            id = nextThreadId_++;
+    std::lock_guard lock(mutex_);
+    if (currentThread_ != 0) {
+        return 0;
+    }
+    record->lastError = entryThreadLastError_;
+    currentThread_ = InsertLocked(std::move(record));
+    return currentThread_;
+}
+
+ThreadId KernelThreadManager::InsertLocked(std::shared_ptr<ThreadRecord> record) {
+    ThreadId id;
+    do {
+        if (nextThreadId_ > UINT32_MAX) {
+            nextThreadId_ = 1;
         }
-    }
+        id = nextThreadId_++;
+    } while (threads_.contains(id));
 
     record->info.id = id;
     threads_.emplace(id, std::move(record));
 
     return id;
+}
+
+void KernelThreadManager::MakeReadyLocked(ThreadRecord& record) {
+    record.info.state = ThreadState::Ready;
+    record.info.quantumRemaining = DEFAULT_QUANTUM;
+    record.readyOrder = nextReadyOrder_++;
 }
 
 bool KernelThreadManager::CaptureContext(
@@ -162,8 +189,7 @@ bool KernelThreadManager::MakeReady(ThreadId id) {
         currentThread_ = 0;
     }
 
-    record->info.state = ThreadState::Ready;
-    record->info.quantumRemaining = DEFAULT_QUANTUM;
+    MakeReadyLocked(*record);
     return true;
 }
 
@@ -177,8 +203,7 @@ bool KernelThreadManager::Yield(ThreadId id) {
         return false;
     }
 
-    record->info.state = ThreadState::Ready;
-    record->info.quantumRemaining = DEFAULT_QUANTUM;
+    MakeReadyLocked(*record);
     currentThread_ = 0;
     return true;
 }
@@ -201,10 +226,11 @@ ThreadId KernelThreadManager::SelectNextLocked(
             continue;
         }
 
-        if (!selected ||
-            info.priority > selected->info.priority ||
-            (info.priority == selected->info.priority &&
-             id < selectedId)) {
+        const int32_t priority = info.priority + info.priorityBoost;
+        const int32_t selectedPriority = selected
+            ? selected->info.priority + selected->info.priorityBoost : 0;
+        if (!selected || priority > selectedPriority ||
+            (priority == selectedPriority && record->readyOrder < selected->readyOrder)) {
             selected = record;
             selectedId = id;
         }
@@ -235,7 +261,11 @@ ThreadId KernelThreadManager::ScheduleNext(
 
         if (current &&
             current->info.state == ThreadState::Running) {
-            current->info.state = ThreadState::Ready;
+            // Scheduling the next quantum expires the previous one.
+            if (current->info.priorityBoost > 0) {
+                --current->info.priorityBoost;
+            }
+            MakeReadyLocked(*current);
         }
 
         currentThread_ = 0;
@@ -244,15 +274,29 @@ ThreadId KernelThreadManager::ScheduleNext(
     return SelectNextLocked(processorMask);
 }
 
-bool KernelThreadManager::Suspend(ThreadId id) {
+ThreadId KernelThreadManager::ScheduleReady(ThreadId id) {
+    std::lock_guard lock(mutex_);
+    auto record = FindLocked(id);
+    if (currentThread_ != 0 || !record || !IsRunnable(record->info)) {
+        return 0;
+    }
+    record->info.state = ThreadState::Running;
+    currentThread_ = id;
+    return id;
+}
+
+bool KernelThreadManager::Suspend(ThreadId id, uint32_t* previousCount) {
     std::lock_guard lock(mutex_);
     auto record = FindLocked(id);
 
     if (!record || record->info.state == ThreadState::Terminated ||
-        record->info.suspendCount == UINT32_MAX) {
+        record->info.suspendCount == 127) {
         return false;
     }
 
+    if (previousCount) {
+        *previousCount = record->info.suspendCount;
+    }
     ++record->info.suspendCount;
 
     if (record->info.state == ThreadState::Running &&
@@ -266,21 +310,25 @@ bool KernelThreadManager::Suspend(ThreadId id) {
     return true;
 }
 
-bool KernelThreadManager::Resume(ThreadId id) {
+bool KernelThreadManager::Resume(ThreadId id, uint32_t* previousCount) {
     std::lock_guard lock(mutex_);
     auto record = FindLocked(id);
 
-    if (!record ||
-        record->info.state == ThreadState::Terminated ||
-        record->info.suspendCount == 0) {
+    if (!record || record->info.state == ThreadState::Terminated) {
         return false;
     }
 
+    if (previousCount) {
+        *previousCount = record->info.suspendCount;
+    }
+    if (record->info.suspendCount == 0) {
+        return true;
+    }
     --record->info.suspendCount;
 
     if (record->info.suspendCount == 0 &&
         record->info.state == ThreadState::Suspended) {
-        record->info.state = ThreadState::Ready;
+        MakeReadyLocked(*record);
     }
 
     return true;
@@ -297,7 +345,10 @@ bool KernelThreadManager::SetPriority(
         return false;
     }
 
-    record->info.priority = std::clamp(priority, -15, 15);
+    record->info.priority = std::clamp(priority, -15, MaximumPriority);
+    record->info.priorityBoost = std::min(
+        record->info.priorityBoost, MaximumPriority - record->info.priority
+    );
     return true;
 }
 
@@ -335,22 +386,88 @@ bool KernelThreadManager::BeginWait(ThreadId id) {
     return true;
 }
 
-bool KernelThreadManager::EndWait(ThreadId id) {
+bool KernelThreadManager::EndWait(ThreadId id, bool satisfied) {
     std::lock_guard lock(mutex_);
     auto record = FindLocked(id);
 
-    if (!record ||
-        record->info.state != ThreadState::Waiting ||
-        record->info.state == ThreadState::Terminated) {
+    if (!record || record->info.state != ThreadState::Waiting) {
         return false;
     }
 
-    record->info.state =
-        record->info.suspendCount == 0
-            ? ThreadState::Ready
-            : ThreadState::Suspended;
+    if (satisfied && !processPriorityBoostDisabled_ &&
+        record->info.priority < MaximumPriority) {
+        record->info.priorityBoost = 1;
+    }
+    if (record->info.suspendCount == 0) {
+        MakeReadyLocked(*record);
+    } else {
+        record->info.state = ThreadState::Suspended;
+    }
 
     return true;
+}
+
+void KernelThreadManager::SetProcessPriorityBoostDisabled(bool disabled) {
+    std::lock_guard lock(mutex_);
+    processPriorityBoostDisabled_ = disabled;
+}
+
+bool KernelThreadManager::IsProcessPriorityBoostDisabled() const {
+    std::lock_guard lock(mutex_);
+    return processPriorityBoostDisabled_;
+}
+
+void KernelThreadManager::SetCurrentLastError(uint32_t error) {
+    std::lock_guard lock(mutex_);
+    if (const auto record = FindLocked(currentThread_)) {
+        record->lastError = error;
+        if (record->lastErrorMemory) {
+            record->lastErrorMemory->Write(
+                record->lastErrorAddress, std::as_bytes(std::span(&error, 1))
+            );
+        }
+    } else {
+        entryThreadLastError_ = error;
+    }
+}
+
+uint32_t KernelThreadManager::GetCurrentLastError() const {
+    std::lock_guard lock(mutex_);
+    if (const auto record = FindLocked(currentThread_)) {
+        auto error = record->lastError;
+        if (record->lastErrorMemory) {
+            record->lastErrorMemory->Read(
+                record->lastErrorAddress, std::as_writable_bytes(std::span(&error, 1))
+            );
+        }
+        return error;
+    }
+    return entryThreadLastError_;
+}
+
+bool KernelThreadManager::BindLastError(ThreadId id, memory::GuestMemory& memory, uint64_t address) {
+    std::lock_guard lock(mutex_);
+    const auto record = FindLocked(id);
+    if (!record || !memory.Write(address, std::as_bytes(std::span(&record->lastError, 1)))) {
+        return false;
+    }
+    record->lastErrorMemory = &memory;
+    record->lastErrorAddress = address;
+    return true;
+}
+
+void KernelThreadManager::Reset() {
+    std::lock_guard lock(mutex_);
+    processPriorityBoostDisabled_ = false;
+    entryThreadLastError_ = 0;
+    for (auto& [id, record] : threads_) {
+        record->info.state = ThreadState::Terminated;
+        record->terminationCondition.notify_all();
+    }
+    threads_.clear();
+    currentThread_ = 0;
+    nextThreadId_ = 1;
+    nextReadyOrder_ = 1;
 }
 
 bool KernelThreadManager::Terminate(
@@ -379,6 +496,14 @@ bool KernelThreadManager::Terminate(
 
     record->terminationCondition.notify_all();
     return true;
+}
+
+void KernelThreadManager::RemoveTerminated(ThreadId id) {
+    std::lock_guard lock(mutex_);
+    const auto record = FindLocked(id);
+    if (record && record->info.state == ThreadState::Terminated) {
+        threads_.erase(id);
+    }
 }
 
 bool KernelThreadManager::WaitForTermination(

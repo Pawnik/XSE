@@ -2,6 +2,8 @@
 
 #include "xse/cpu_state.hpp"
 
+namespace xse::memory { class GuestMemory; }
+
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -41,6 +43,7 @@ struct ThreadCreateInfo {
     uint64_t parameter = 0;
     int32_t priority = 0;
     uint64_t affinityMask = UINT64_MAX;
+    bool suspended = false;
 };
 
 struct ThreadInfo {
@@ -51,6 +54,7 @@ struct ThreadInfo {
     uint64_t stackSize = 0;
     uint64_t tlsBase = 0;
     int32_t priority = 0;
+    int32_t priorityBoost = 0;
     uint64_t affinityMask = UINT64_MAX;
     uint64_t quantumRemaining = 0;
     uint32_t suspendCount = 0;
@@ -66,6 +70,8 @@ public:
     KernelThreadManager& operator=(const KernelThreadManager&) = delete;
 
     ThreadId CreateThread(const ThreadCreateInfo& info);
+    ThreadId AdoptCurrentThread(const cpu::CPUState& state);
+    bool BindLastError(ThreadId id, memory::GuestMemory& memory, uint64_t address);
 
     bool CaptureContext(ThreadId id, const cpu::CPUState& state);
     bool RestoreContext(ThreadId id, cpu::CPUState& state) const;
@@ -73,17 +79,25 @@ public:
     bool MakeReady(ThreadId id);
     bool Yield(ThreadId id);
     ThreadId ScheduleNext(uint64_t processorMask = UINT64_MAX);
+    ThreadId ScheduleReady(ThreadId id);
 
-    bool Suspend(ThreadId id);
-    bool Resume(ThreadId id);
+    bool Suspend(ThreadId id, uint32_t* previousCount = nullptr);
+    bool Resume(ThreadId id, uint32_t* previousCount = nullptr);
 
     bool SetPriority(ThreadId id, int32_t priority);
     bool SetAffinity(ThreadId id, uint64_t affinityMask);
 
+    void SetProcessPriorityBoostDisabled(bool disabled);
+    bool IsProcessPriorityBoostDisabled() const;
+    void SetCurrentLastError(uint32_t error);
+    uint32_t GetCurrentLastError() const;
+    void Reset();
+
     bool BeginWait(ThreadId id);
-    bool EndWait(ThreadId id);
+    bool EndWait(ThreadId id, bool satisfied = true);
 
     bool Terminate(ThreadId id, uint64_t exitCode);
+    void RemoveTerminated(ThreadId id);
     bool WaitForTermination(
         ThreadId id,
         uint64_t timeoutMilliseconds,
@@ -100,10 +114,16 @@ public:
 private:
     struct ThreadRecord {
         ThreadInfo info;
+        uint64_t readyOrder = 0;
+        uint32_t lastError = 0;
+        memory::GuestMemory* lastErrorMemory = nullptr;
+        uint64_t lastErrorAddress = 0;
         std::condition_variable terminationCondition;
     };
 
     static bool IsRunnable(const ThreadInfo& info);
+    ThreadId InsertLocked(std::shared_ptr<ThreadRecord> record);
+    void MakeReadyLocked(ThreadRecord& record);
     ThreadId SelectNextLocked(uint64_t processorMask);
     std::shared_ptr<ThreadRecord> FindLocked(ThreadId id) const;
 
@@ -112,6 +132,10 @@ private:
 
     ThreadId nextThreadId_ = 1;
     ThreadId currentThread_ = 0;
+    uint64_t nextReadyOrder_ = 1;
+    bool processPriorityBoostDisabled_ = false;
+    // The PE runner can execute its entry thread without a scheduled thread record.
+    uint32_t entryThreadLastError_ = 0;
 };
 
 }

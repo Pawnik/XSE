@@ -6,8 +6,10 @@
 
 
 #include "xse/kernel_services.hpp"
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -22,10 +24,20 @@ class ModuleManager;
 struct LoadResult;
 }
 
+namespace xse::kernel {
+class GuestThreadRuntime;
+class GuestLibraryRuntime;
+}
+
+namespace xse::runtime {
+class GuestHeap;
+}
+
 namespace xse {
 
 class Emulator {
 public:
+    using GuestContinuation = std::function<bool(kernel::GuestCallContext&, uint64_t)>;
     Emulator();
     ~Emulator();
 
@@ -45,6 +57,10 @@ public:
         return interpreter_.UnregisterImportApi(name);
     }
 
+    bool HasImportApi(std::string_view name) const {
+        return interpreter_.HasImportApi(name);
+    }
+
     bool RegisterNamedImport(uint64_t address, std::string name) {
         return interpreter_.RegisterNamedImport(address, std::move(name));
     }
@@ -62,6 +78,12 @@ public:
 
     void SetEntryPoint(uint64_t address);
     cpu::RunResult Run(uint64_t instructionLimit);
+    void RequestProcessExit(uint32_t exitCode);
+    bool InvokeGuest(kernel::GuestCallContext& call, uint64_t target,
+                     const std::array<uint64_t, 4>& arguments, GuestContinuation continuation);
+    void DiscardGuestCallbacks(uint64_t stackPointer);
+    uint64_t SetUnhandledExceptionFilter(uint64_t filter) noexcept;
+    uint64_t GetUnhandledExceptionFilter() const noexcept;
     void RegisterImportStub(uint64_t address);
     void UnregisterImportHandler(uint64_t address) {
         interpreter_.UnregisterImportHandler(address);
@@ -77,6 +99,7 @@ public:
     loader::LoadResult LoadLibrary(std::string name, std::span<const std::byte> image, uint64_t requestedBase = 0);
     bool UnloadModule(std::string_view name);
     void SetModuleProvider(std::function<std::optional<std::vector<std::byte>>(std::string_view)> provider);
+    void SetExecutablePath(std::filesystem::path path);
     loader::ModuleManager& GetModuleManager();
     const loader::ModuleManager& GetModuleManager() const;
 
@@ -92,6 +115,10 @@ kernel::KernelThreadManager kernelThreads_;
 kernel::KernelServices kernelServices_;
 cpu::CPUInterpreter interpreter_;
     std::unique_ptr<loader::ModuleManager> modules_;
+    std::unique_ptr<kernel::GuestThreadRuntime> guestThreads_;
+    std::unique_ptr<kernel::GuestLibraryRuntime> guestLibraries_;
+    std::unique_ptr<runtime::GuestHeap> guestHeap_;
+    uint64_t unhandledExceptionFilter_ = 0;
 };
 
 }

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -17,7 +18,8 @@ using GuestThreadId = uint64_t;
 enum class ObjectType : uint8_t {
     Event,
     Semaphore,
-    Mutant
+    Mutant,
+    Thread
 };
 
 enum class WaitResult : uint8_t {
@@ -97,6 +99,22 @@ private:
     uint32_t recursionCount_ = 0;
 };
 
+class ThreadObject final : public KernelObject {
+public:
+    explicit ThreadObject(GuestThreadId id);
+
+    GuestThreadId Id() const noexcept;
+    std::optional<uint32_t> ExitCode() const;
+    void Complete(uint32_t code);
+    WaitResult Wait(uint64_t timeoutMilliseconds);
+
+private:
+    GuestThreadId id_;
+    mutable std::mutex mutex_;
+    std::condition_variable condition_;
+    std::optional<uint32_t> exitCode_;
+};
+
 class KernelObjectManager {
 public:
     KernelObjectManager() = default;
@@ -117,8 +135,8 @@ public:
 
     GuestHandle CreateMutant(std::string name = {});
 
-    GuestHandle Insert(std::shared_ptr<KernelObject> object);
-    std::shared_ptr<KernelObject> Reference(GuestHandle handle) const;
+    GuestHandle Insert(std::shared_ptr<KernelObject> object, uint32_t access = UINT32_MAX);
+    std::shared_ptr<KernelObject> Reference(GuestHandle handle, uint32_t* access = nullptr) const;
 
     template<typename T>
     std::shared_ptr<T> ReferenceAs(GuestHandle handle) const {
@@ -133,11 +151,13 @@ public:
 
     GuestHandle FindNamed(std::string_view name) const;
     size_t ObjectCount() const;
+    void Reset();
 
 private:
     struct HandleEntry {
         std::shared_ptr<KernelObject> object;
         uint32_t generation = 1;
+        uint32_t access = 0;
     };
 
     static GuestHandle EncodeHandle(uint32_t index, uint32_t generation);

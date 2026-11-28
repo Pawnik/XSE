@@ -26,6 +26,18 @@ constexpr uint32_t MaxDirectories = 16;
 constexpr uint32_t MaxImports = 65536;
 constexpr uint32_t MaxExports = 1000000;
 
+struct ImageReservation {
+    memory::GuestMemory& memory;
+    uint64_t base;
+    bool keep = false;
+
+    ~ImageReservation() {
+        if (!keep) {
+            memory.Release(base);
+        }
+    }
+};
+
 template<typename T>
 bool Read(
     std::span<const std::byte> data,
@@ -312,7 +324,9 @@ bool ParseTLS(
     };
 
     if (!validVa(output.startAddressOfRawData) ||
-        !validVa(output.endAddressOfRawData) ||
+        (output.endAddressOfRawData != 0 &&
+            (output.endAddressOfRawData < base ||
+             output.endAddressOfRawData - base > image.size())) ||
         !validVa(output.addressOfIndex) ||
         !validVa(output.addressOfCallbacks)) {
         return false;
@@ -359,7 +373,8 @@ bool ParseExports(
     }
 
     if (functionCount > MaxExports ||
-        nameCount > functionCount ||
+        nameCount > MaxExports ||
+        (functionCount != 0 && ordinalBase > UINT32_MAX - (functionCount - 1)) ||
         !Range(functionsRva,
             static_cast<uint64_t>(functionCount) * 4,
             image.size()) ||
@@ -372,26 +387,25 @@ bool ParseExports(
         return false;
     }
 
-    std::vector<std::string> names(functionCount);
-    std::vector<bool> hasName(functionCount, false);
+    std::vector<std::vector<std::string>> names(functionCount);
 
     for (uint32_t i = 0; i < nameCount; ++i) {
         uint32_t nameRva = 0;
         uint16_t index = 0;
+        std::string name;
 
         if (!Read(image, namesRva + static_cast<uint64_t>(i) * 4, nameRva) ||
             !Read(image, ordinalsRva + static_cast<uint64_t>(i) * 2, index) ||
             index >= functionCount ||
-            hasName[index] ||
-            !ReadString(image, nameRva, names[index]) ||
-            names[index].empty()) {
+            !ReadString(image, nameRva, name) ||
+            name.empty()) {
             return false;
         }
 
-        hasName[index] = true;
+        names[index].push_back(std::move(name));
     }
 
-    output.reserve(functionCount);
+    output.reserve(std::max(functionCount, nameCount));
 
     for (uint32_t i = 0; i < functionCount; ++i) {
         uint32_t functionRva = 0;
@@ -415,20 +429,27 @@ bool ParseExports(
         symbol.ordinal = ordinalBase + i;
         symbol.rva = functionRva;
 
-        if (hasName[i]) {
-            symbol.name = names[i];
-        }
-
         const uint64_t exportEnd =
             static_cast<uint64_t>(rva) + size;
 
         if (functionRva >= rva && functionRva < exportEnd) {
-            if (!ReadString(image, functionRva, symbol.forwarder)) {
+            const auto limit = std::min<uint64_t>(4096, exportEnd - functionRva);
+            if (!ReadString(image, functionRva, symbol.forwarder, limit) ||
+                symbol.forwarder.empty()) {
                 return false;
             }
         }
 
-        output.push_back(std::move(symbol));
+        if (names[i].empty()) {
+            output.push_back(std::move(symbol));
+            continue;
+        }
+
+        for (auto& name : names[i]) {
+            ExportSymbol named = symbol;
+            named.name = std::move(name);
+            output.push_back(std::move(named));
+        }
     }
 
     return true;
@@ -439,7 +460,6 @@ bool ParseImports(
     uint32_t rva,
     uint32_t size,
     uint64_t base,
-    const ImportResolver& resolver,
     std::vector<ImportSymbol>& imports
 ) {
     if (rva == 0 && size == 0) {
@@ -548,22 +568,6 @@ bool ParseImports(
                 }
             }
 
-            if (!resolver) {
-                return false;
-            }
-
-            const auto resolved = resolver(
-                symbol.library,
-                symbol.name,
-                symbol.ordinal,
-                symbol.byOrdinal
-            );
-
-            if (!resolved || *resolved == 0) {
-                return false;
-            }
-
-            symbol.resolvedAddress = *resolved;
             imports.push_back(std::move(symbol));
         }
 
@@ -583,6 +587,32 @@ LoadResult PELoader::Load(
     uint64_t requestedBase,
     const ImportResolver& resolver,
     std::string moduleName
+) {
+    std::vector<memory::MemoryPermission> permissions;
+    auto image = MapImage(
+        emulator, file, requestedBase, std::move(moduleName), false, permissions
+    );
+    if (!image.success) {
+        return image;
+    }
+
+    ImageReservation reservation{emulator.GetMemory(), image.imageBase};
+    auto error = BindImports(emulator, image, resolver, permissions);
+    if (!error.empty()) {
+        return Fail(std::move(error));
+    }
+
+    reservation.keep = true;
+    return image;
+}
+
+LoadResult PELoader::MapImage(
+    Emulator& emulator,
+    std::span<const std::byte> file,
+    uint64_t requestedBase,
+    std::string moduleName,
+    bool allowRelocation,
+    std::vector<memory::MemoryPermission>& permissions
 ) {
     uint16_t mz = 0;
     uint32_t peOffset = 0;
@@ -627,6 +657,8 @@ LoadResult PELoader::Load(
     uint32_t sectionAlignment = 0;
     uint32_t fileAlignment = 0;
     uint32_t imageSize = 0;
+    uint64_t stackReserve = 0;
+    uint64_t stackCommit = 0;
     uint32_t headersSize = 0;
     uint32_t directoryCount = 0;
 
@@ -640,6 +672,8 @@ LoadResult PELoader::Load(
         !Read(file, optional + 36, fileAlignment) ||
         !Read(file, optional + 56, imageSize) ||
         !Read(file, optional + 60, headersSize) ||
+        !Read(file, optional + 72, stackReserve) ||
+        !Read(file, optional + 80, stackCommit) ||
         !Read(file, optional + 108, directoryCount)) {
         return Fail("Invalid or truncated PE32+ optional header.");
     }
@@ -666,7 +700,7 @@ LoadResult PELoader::Load(
         return Fail("Entry point exceeds image bounds.");
     }
 
-    const uint64_t base =
+    uint64_t base =
         requestedBase != 0 ? requestedBase : preferredBase;
 
     if (base % PageSize != 0 ||
@@ -773,6 +807,20 @@ LoadResult PELoader::Load(
         }
     }
 
+    auto& guestMemory = emulator.GetMemory();
+    if (!guestMemory.Reserve(base, mappedSize)) {
+        if (requestedBase != 0 || !allowRelocation) {
+            return Fail("Guest address range is already occupied or cannot be mapped.");
+        }
+
+        auto availableBase = guestMemory.Allocate(mappedSize);
+        if (!availableBase) {
+            return Fail("No free guest address range for PE image.");
+        }
+        base = *availableBase;
+    }
+
+    ImageReservation reservation{guestMemory, base};
     const uint64_t delta = base - preferredBase;
 
     if (delta != 0) {
@@ -789,6 +837,8 @@ LoadResult PELoader::Load(
     LoadResult result;
     result.imageBase = base;
     result.imageSize = imageSize;
+    result.stackReserve = stackReserve;
+    result.stackCommit = stackCommit;
     result.timestamp = timestamp;
     result.characteristics = characteristics;
     result.isDll = (characteristics & FileDll) != 0;
@@ -813,6 +863,7 @@ LoadResult PELoader::Load(
             result.runtimeFunctions)) {
         return Fail("AMD64 exception directory is malformed.");
     }
+    result.runtimeFunctionRva = directoryRva[3];
 
     if (directoryCount > 9 && directoryRva[9] != 0) {
         TLSMetadata metadata;
@@ -835,17 +886,8 @@ LoadResult PELoader::Load(
             directoryRva[1],
             directorySize[1],
             base,
-            resolver,
             result.imports)) {
-        return Fail("Import resolution failed. A dependency or imported API is unavailable.");
-    }
-
-    for (const ImportSymbol& symbol : result.imports) {
-        const uint64_t offset = symbol.iatAddress - base;
-
-        if (!Write(image, offset, symbol.resolvedAddress)) {
-            return Fail("Could not write resolved import address.");
-        }
+        return Fail("Import directory is malformed.");
     }
 
     if (entryRva != 0 && !IsExecutableRva(entryRva, sections)) {
@@ -854,7 +896,7 @@ LoadResult PELoader::Load(
 
     const uint64_t pageCount = mappedSize / PageSize;
 
-    std::vector<memory::MemoryPermission> permissions(
+    permissions.assign(
         static_cast<size_t>(pageCount),
         memory::MemoryPermission::None
     );
@@ -898,32 +940,56 @@ LoadResult PELoader::Load(
         addPermissions(section.virtualAddress, extent, value);
     }
 
-    if (!emulator.GetMemory().Map(
+    if (!guestMemory.Commit(
         base,
         mappedSize,
         memory::MemoryPermission::Read |
         memory::MemoryPermission::Write)) {
-        return Fail("Guest address range is already occupied or cannot be mapped.");
+        return Fail("Could not commit guest memory for PE image.");
     }
 
-    if (!emulator.GetMemory().Write(base, image)) {
-        emulator.GetMemory().Unmap(base, mappedSize);
+    if (!guestMemory.Write(base, image)) {
         return Fail("Could not copy PE image into guest memory.");
-    }
-
-    for (uint64_t page = 0; page < pageCount; ++page) {
-        if (!emulator.GetMemory().Protect(
-            base + page * PageSize,
-            PageSize,
-            permissions[static_cast<size_t>(page)])) {
-            emulator.GetMemory().Unmap(base, mappedSize);
-            return Fail("Could not apply final PE page permissions.");
-        }
     }
 
     result.entryPoint = entryRva ? base + entryRva : 0;
     result.success = true;
+    reservation.keep = true;
     return result;
+}
+
+std::string PELoader::BindImports(
+    Emulator& emulator,
+    LoadResult& image,
+    const ImportResolver& resolver,
+    std::span<const memory::MemoryPermission> permissions
+) {
+    auto& guestMemory = emulator.GetMemory();
+    for (auto& symbol : image.imports) {
+        const auto address = resolver ? resolver(
+            symbol.library, symbol.name, symbol.ordinal, symbol.byOrdinal
+        ) : std::nullopt;
+        if (!address || *address == 0) {
+            return "Unresolved import " + symbol.library + "!" +
+                (symbol.byOrdinal ? "#" + std::to_string(symbol.ordinal) : symbol.name);
+        }
+
+        if (!guestMemory.Write(symbol.iatAddress, std::as_bytes(std::span(&*address, 1)))) {
+            return "Could not write resolved import address.";
+        }
+        symbol.resolvedAddress = *address;
+    }
+
+    for (size_t page = 0; page < permissions.size(); ++page) {
+        if (!guestMemory.Protect(
+            image.imageBase + page * PageSize,
+            PageSize,
+            permissions[page])) {
+            return "Could not apply final PE page permissions.";
+        }
+    }
+
+    return {};
 }
 
 }

@@ -72,6 +72,11 @@ public:
         uint64_t timeoutMilliseconds,
         ThreadId threadId = 0
     );
+    WaitResultInfo WaitForObject(
+        const std::shared_ptr<KernelObject>& object,
+        uint64_t timeoutMilliseconds,
+        ThreadId threadId
+    );
 
     WaitResultInfo WaitForMultipleObjects(
         const GuestHandle* handles,
@@ -98,12 +103,6 @@ public:
     KernelThreadManager& Threads() noexcept;
 
 private:
-    WaitResultInfo WaitObject(
-        GuestHandle handle,
-        uint64_t timeoutMilliseconds,
-        ThreadId threadId
-    );
-
     KernelObjectManager& objects_;
     KernelThreadManager& threads_;
 };

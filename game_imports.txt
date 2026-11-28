@@ -1,0 +1,934 @@
+﻿The Import Tables (interpreted .rdata section contents)
+ vma:            Hint    Time      Forward  DLL       First
+                 Table   Stamp     Chain    Name      Thunk
+ 06791ab4	06792018 00000000 00000000 0679860a 06793490
+
+	DLL Name: api-ms-win-core-processthreads-l1-1-2.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793490  <none>  0045  SetProcessPriorityBoost
+
+ 06791ac8	06792028 00000000 00000000 06798634 067934a0
+
+	DLL Name: api-ms-win-core-processthreads-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067934a0  <none>  0006  CreateThread
+	067934a8  <none>  000c  GetCurrentProcess
+	067934b0  <none>  000d  GetCurrentProcessId
+	067934b8  <none>  0011  GetCurrentThreadId
+	067934c0  <none>  001a  GetProcessId
+	067934c8  <none>  0022  GetStartupInfoW
+	067934d0  <none>  002b  GetThreadPriority
+	067934d8  <none>  0035  OpenThread
+	067934e0  <none>  003c  ResumeThread
+	067934e8  <none>  004d  SetThreadPriority
+	067934f0  <none>  0053  SuspendThread
+	067934f8  <none>  0055  TerminateProcess
+
+ 06791adc	06792090 00000000 00000000 0679865e 06793508
+
+	DLL Name: api-ms-win-core-libraryloader-l1-2-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793508  <none>  000d  FreeLibrary
+	06793510  <none>  0010  GetModuleFileNameA
+	06793518  <none>  0011  GetModuleFileNameW
+	06793520  <none>  0012  GetModuleHandleA
+	06793528  <none>  0015  GetModuleHandleW
+	06793530  <none>  0016  GetProcAddress
+	06793538  <none>  0018  LoadLibraryExA
+	06793540  <none>  0019  LoadLibraryExW
+
+ 06791af0	067920d8 00000000 00000000 06798687 06793550
+
+	DLL Name: api-ms-win-core-profile-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793550  <none>  0000  QueryPerformanceCounter
+	06793558  <none>  0001  QueryPerformanceFrequency
+
+ 06791b04	067920f0 00000000 00000000 067986aa 06793568
+
+	DLL Name: MSVCP140.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793568  <none>  000c  ??0?$basic_ios@DU?$char_traits@D@std@@@std@@IEAA@XZ
+	06793570  <none>  0013  ??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z
+	06793578  <none>  0017  ??0?$basic_iostream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@@Z
+	06793580  <none>  001a  ??0?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z
+	06793588  <none>  0025  ??0?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z
+	06793590  <none>  002f  ??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAA@XZ
+	06793598  <none>  0035  ??0?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAA@XZ
+	067935a0  <none>  006b  ??0_Locinfo@std@@QEAA@HPEBD@Z
+	067935a8  <none>  006d  ??0_Lockit@std@@QEAA@H@Z
+	067935b0  <none>  0077  ??0ios_base@std@@IEAA@XZ
+	067935b8  <none>  007d  ??1?$basic_ios@DU?$char_traits@D@std@@@std@@UEAA@XZ
+	067935c0  <none>  007f  ??1?$basic_ios@_WU?$char_traits@_W@std@@@std@@UEAA@XZ
+	067935c8  <none>  0080  ??1?$basic_iostream@DU?$char_traits@D@std@@@std@@UEAA@XZ
+	067935d0  <none>  0082  ??1?$basic_iostream@_WU?$char_traits@_W@std@@@std@@UEAA@XZ
+	067935d8  <none>  0083  ??1?$basic_istream@DU?$char_traits@D@std@@@std@@UEAA@XZ
+	067935e0  <none>  0086  ??1?$basic_ostream@DU?$char_traits@D@std@@@std@@UEAA@XZ
+	067935e8  <none>  0089  ??1?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAA@XZ
+	067935f0  <none>  008b  ??1?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAA@XZ
+	067935f8  <none>  00a4  ??1_Locinfo@std@@QEAA@XZ
+	06793600  <none>  00a5  ??1_Lockit@std@@QEAA@XZ
+	06793608  <none>  00ac  ??1ios_base@std@@UEAA@XZ
+	06793610  <none>  00b1  ??4?$_Yarn@D@std@@QEAAAEAV01@PEBD@Z
+	06793618  <none>  00cc  ??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAH@Z
+	06793620  <none>  00ff  ??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@H@Z
+	06793628  <none>  0100  ??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@I@Z
+	06793630  <none>  0101  ??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@J@Z
+	06793638  <none>  0103  ??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@M@Z
+	06793640  <none>  010a  ??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@PEBX@Z
+	06793648  <none>  010c  ??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@_K@Z
+	06793650  <none>  0131  ??Bid@locale@std@@QEAA_KXZ
+	06793658  <none>  0133  ??_7?$basic_ios@DU?$char_traits@D@std@@@std@@6B@
+	06793660  <none>  0135  ??_7?$basic_ios@_WU?$char_traits@_W@std@@@std@@6B@
+	06793668  <none>  015b  ??_7ios_base@std@@6B@
+	06793670  <none>  01ab  ?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z
+	06793678  <none>  01ad  ?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z
+	06793680  <none>  01b1  ?_Getcat@?$codecvt@DDU_Mbstatet@@@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z
+	06793688  <none>  01b8  ?_Getcat@?$ctype@_W@std@@SA_KPEAPEBVfacet@locale@2@PEBV42@@Z
+	06793690  <none>  01d5  ?_Getgloballocale@locale@std@@CAPEAV_Locimp@12@XZ
+	06793698  <none>  01e8  ?_Gninc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAPEADXZ
+	067936a0  <none>  01ee  ?_Id_cnt@id@locale@std@@0HA
+	067936a8  <none>  01f5  ?_Init@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXXZ
+	067936b0  <none>  020f  ?_Init@locale@std@@CAPEAV_Locimp@12@_N@Z
+	067936b8  <none>  0218  ?_Ios_base_dtor@ios_base@std@@CAXPEAV12@@Z
+	067936c0  <none>  0219  ?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z
+	067936c8  <none>  0228  ?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAAXXZ
+	067936d0  <none>  022a  ?_Lock@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAAXXZ
+	067936d8  <none>  023a  ?_Makeloc@_Locimp@locale@std@@CAPEAV123@AEBV_Locinfo@3@HPEAV123@PEBV23@@Z
+	067936e0  <none>  0243  ?_New_Locimp@_Locimp@locale@std@@CAPEAV123@_N@Z
+	067936e8  <none>  0244  ?_Osfx@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ
+	067936f0  <none>  0246  ?_Osfx@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ
+	067936f8  <none>  024a  ?_Pninc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAPEADXZ
+	06793700  <none>  024c  ?_Pninc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAPEA_WXZ
+	06793708  <none>  025d  ?_Random_device@std@@YAIXZ
+	06793710  <none>  0273  ?_Syserror_map@std@@YAPEBDH@Z
+	06793718  <none>  0274  ?_Throw_C_error@std@@YAXH@Z
+	06793720  <none>  027f  ?_Unlock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAAXXZ
+	06793728  <none>  0281  ?_Unlock@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@UEAAXXZ
+	06793730  <none>  0285  ?_Winerror_map@std@@YAHH@Z
+	06793738  <none>  028b  ?_Xbad_alloc@std@@YAXXZ
+	06793740  <none>  028c  ?_Xbad_function_call@std@@YAXXZ
+	06793748  <none>  028d  ?_Xinvalid_argument@std@@YAXPEBD@Z
+	06793750  <none>  028e  ?_Xlength_error@std@@YAXPEBD@Z
+	06793758  <none>  028f  ?_Xout_of_range@std@@YAXPEBD@Z
+	06793760  <none>  0292  ?_Xruntime_error@std@@YAXPEBD@Z
+	06793768  <none>  029d  ?always_noconv@codecvt_base@std@@QEBA_NXZ
+	06793770  <none>  02a4  ?classic@locale@std@@SAAEBV12@XZ
+	06793778  <none>  02a6  ?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z
+	06793780  <none>  0368  ?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@XZ
+	06793788  <none>  036a  ?flush@?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAAEAV12@XZ
+	06793790  <none>  03c0  ?getloc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEBA?AVlocale@2@XZ
+	06793798  <none>  03c3  ?getloc@ios_base@std@@QEBA?AVlocale@2@XZ
+	067937a0  <none>  03c5  ?good@ios_base@std@@QEBA_NXZ
+	067937a8  <none>  03c9  ?id@?$codecvt@DDU_Mbstatet@@@std@@2V0locale@2@A
+	067937b0  <none>  03d1  ?id@?$ctype@_W@std@@2V0locale@2@A
+	067937b8  <none>  03f3  ?imbue@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAA?AVlocale@2@AEBV32@@Z
+	067937c0  <none>  03f6  ?imbue@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAXAEBVlocale@2@@Z
+	067937c8  <none>  03f8  ?imbue@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAXAEBVlocale@2@@Z
+	067937d0  <none>  03fa  ?in@?$codecvt@DDU_Mbstatet@@@std@@QEBAHAEAU_Mbstatet@@PEBD1AEAPEBDPEAD3AEAPEAD@Z
+	067937d8  <none>  0402  ?init@?$basic_ios@DU?$char_traits@D@std@@@std@@IEAAXPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@_N@Z
+	067937e0  <none>  0433  ?out@?$codecvt@DDU_Mbstatet@@@std@@QEBAHAEAU_Mbstatet@@PEBD1AEAPEBDPEAD3AEAPEAD@Z
+	067937e8  <none>  048d  ?read@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@PEAD_J@Z
+	067937f0  <none>  0495  ?sbumpc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ
+	067937f8  <none>  049e  ?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@V?$fpos@U_Mbstatet@@@2@@Z
+	06793800  <none>  049f  ?seekg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@_JH@Z
+	06793808  <none>  04b5  ?setbuf@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAPEAV12@PEAD_J@Z
+	06793810  <none>  04b7  ?setbuf@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAPEAV12@PEA_W_J@Z
+	06793818  <none>  04c5  ?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z
+	06793820  <none>  04c9  ?setstate@?$basic_ios@_WU?$char_traits@_W@std@@@std@@QEAAXH_N@Z
+	06793828  <none>  04d5  ?showmanyc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JXZ
+	06793830  <none>  04d7  ?showmanyc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JXZ
+	06793838  <none>  04de  ?sputc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHD@Z
+	06793840  <none>  04e0  ?sputc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@QEAAG_W@Z
+	06793848  <none>  04fd  ?sync@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAHXZ
+	06793850  <none>  04ff  ?sync@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAHXZ
+	06793858  <none>  0503  ?tellg@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ
+	06793860  <none>  0506  ?tellp@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA?AV?$fpos@U_Mbstatet@@@2@XZ
+	06793868  <none>  051b  ?uflow@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAHXZ
+	06793870  <none>  051d  ?uflow@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAGXZ
+	06793878  <none>  051e  ?uncaught_exception@std@@YA_NXZ
+	06793880  <none>  0527  ?unshift@?$codecvt@DDU_Mbstatet@@@std@@QEBAHAEAU_Mbstatet@@PEAD1AEAPEAD@Z
+	06793888  <none>  053c  ?widen@?$ctype@_W@std@@QEBA_WD@Z
+	06793890  <none>  053f  ?write@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@PEBD_J@Z
+	06793898  <none>  0543  ?xsgetn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JPEAD_J@Z
+	067938a0  <none>  0545  ?xsgetn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JPEA_W_J@Z
+	067938a8  <none>  0546  ?xsputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JPEBD_J@Z
+	067938b0  <none>  0548  ?xsputn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JPEB_W_J@Z
+	067938b8  <none>  0581  _Mtx_destroy_in_situ
+	067938c0  <none>  0584  _Mtx_init_in_situ
+	067938c8  <none>  0585  _Mtx_lock
+	067938d0  <none>  0589  _Mtx_unlock
+	067938d8  <none>  0590  _Query_perf_counter
+	067938e0  <none>  0591  _Query_perf_frequency
+	067938e8  <none>  05cc  _Xtime_get_ticks
+
+ 06791b18	06792480 00000000 00000000 067986b7 067938f8
+
+	DLL Name: api-ms-win-core-file-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067938f8  <none>  0006  CreateDirectoryW
+	06793900  <none>  000a  CreateFileW
+	06793908  <none>  000f  DeleteFileW
+	06793910  <none>  0011  FileTimeToLocalFileTime
+	06793918  <none>  0012  FindClose
+	06793920  <none>  001a  FindFirstFileW
+	06793928  <none>  0020  FindNextFileW
+	06793930  <none>  0024  FlushFileBuffers
+	06793938  <none>  0029  GetDiskFreeSpaceExW
+	06793940  <none>  002f  GetFileAttributesA
+	06793948  <none>  0031  GetFileAttributesExW
+	06793950  <none>  0032  GetFileAttributesW
+	06793958  <none>  0035  GetFileSizeEx
+	06793960  <none>  0036  GetFileTime
+	06793968  <none>  004d  LocalFileTimeToFileTime
+	06793970  <none>  0051  ReadFile
+	06793978  <none>  0057  RemoveDirectoryW
+	06793980  <none>  0058  SetEndOfFile
+	06793988  <none>  005c  SetFileAttributesW
+	06793990  <none>  0060  SetFilePointerEx
+	06793998  <none>  0061  SetFileTime
+	067939a0  <none>  0065  WriteFile
+
+ 06791b2c	06792538 00000000 00000000 067986d7 067939b0
+
+	DLL Name: api-ms-win-core-localization-l1-2-3.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067939b0  <none>  0022  GetUserDefaultGeoName
+
+ 06791b40	06792548 00000000 00000000 067986ff 067939c0
+
+	DLL Name: api-ms-win-core-errorhandling-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067939c0  <none>  0005  GetLastError
+	067939c8  <none>  000f  SetUnhandledExceptionFilter
+	067939d0  <none>  0011  UnhandledExceptionFilter
+
+ 06791b54	06792568 00000000 00000000 06798728 067939e0
+
+	DLL Name: api-ms-win-core-handle-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067939e0  <none>  0000  CloseHandle
+
+ 06791b68	06792578 00000000 00000000 0679874a 067939f0
+
+	DLL Name: api-ms-win-core-processenvironment-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067939f0  <none>  0004  GetCommandLineA
+
+ 06791b7c	06792588 00000000 00000000 06798778 06793a00
+
+	DLL Name: xmem.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793a00  <none>  0000  XMemAlloc
+	06793a08  <none>  0001  XMemAllocDefault
+	06793a10  <none>  0002  XMemAllocatePhysicalPages
+	06793a18  <none>  0005  XMemFree
+	06793a20  <none>  0006  XMemFreeDefault
+	06793a28  <none>  0007  XMemFreePhysicalPages
+	06793a30  <none>  0010  XMemGetWorkingSetStatistics
+	06793a38  <none>  0013  XMemIsToolsMemAvailable
+	06793a40  <none>  0015  XMemMapPhysicalPages
+	06793a48  <none>  0016  XMemMapPhysicalPagesScatter
+	06793a50  <none>  0021  XMemTransferMemory
+	06793a58  <none>  0022  XMemVirtualAlloc
+
+ 06791b90	067925f0 00000000 00000000 06798781 06793a68
+
+	DLL Name: api-ms-win-core-memory-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793a68  <none>  002f  VirtualAlloc
+	06793a70  <none>  0035  VirtualFree
+	06793a78  <none>  003c  VirtualQueryEx
+
+ 06791ba4	06792610 00000000 00000000 067987a3 06793a88
+
+	DLL Name: api-ms-win-core-localization-l1-2-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793a88  <none>  0008  FormatMessageA
+	06793a90  <none>  0025  GetUserDefaultLocaleName
+	06793a98  <none>  0036  LocaleNameToLCID
+
+ 06791bb8	06792630 00000000 00000000 067987cb 06793aa8
+
+	DLL Name: api-ms-win-core-synch-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793aa8  <none>  0000  AcquireSRWLockExclusive
+	06793ab0  <none>  0003  CreateEventA
+	06793ab8  <none>  0006  CreateEventW
+	06793ac0  <none>  0007  CreateMutexA
+	06793ac8  <none>  000b  CreateSemaphoreExW
+	06793ad0  <none>  000f  DeleteCriticalSection
+	06793ad8  <none>  0011  EnterCriticalSection
+	06793ae0  <none>  0018  InitializeCriticalSection
+	06793ae8  <none>  0019  InitializeCriticalSectionAndSpinCount
+	06793af0  <none>  001d  LeaveCriticalSection
+	06793af8  <none>  0023  ReleaseMutex
+	06793b00  <none>  0024  ReleaseSRWLockExclusive
+	06793b08  <none>  0026  ReleaseSemaphore
+	06793b10  <none>  0027  ResetEvent
+	06793b18  <none>  0029  SetEvent
+	06793b20  <none>  0036  WaitForSingleObject
+	06793b28  <none>  0037  WaitForSingleObjectEx
+
+ 06791bcc	067926c0 00000000 00000000 067987ec 06793b38
+
+	DLL Name: api-ms-win-core-psm-appnotify-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793b38  <none>  0001  RegisterAppStateChangeNotification
+	06793b40  <none>  0003  UnregisterAppStateChangeNotification
+
+ 06791be0	067926d8 00000000 00000000 06798815 06793b50
+
+	DLL Name: api-ms-win-core-psm-appnotify-l1-1-1.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793b50  <none>  0000  RegisterAppConstrainedChangeNotification
+	06793b58  <none>  0002  UnregisterAppConstrainedChangeNotification
+
+ 06791bf4	067926f0 00000000 00000000 0679883e 06793b68
+
+	DLL Name: api-ms-win-core-processthreads-l1-1-1.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793b68  <none>  0012  GetCurrentThreadStackLimits
+	06793b70  <none>  0032  IsProcessorFeaturePresent
+
+ 06791c08	06792708 00000000 00000000 06798868 06793b80
+
+	DLL Name: api-ms-win-core-processtopology-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793b80  <none>  0001  GetThreadGroupAffinity
+	06793b88  <none>  0002  SetThreadGroupAffinity
+
+ 06791c1c	06792720 00000000 00000000 06798893 06793b98
+
+	DLL Name: api-ms-win-core-synch-l1-2-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793b98  <none>  002d  Sleep
+
+ 06791c30	06792730 00000000 00000000 067988b4 06793ba8
+
+	DLL Name: api-ms-win-core-sysinfo-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793ba8  <none>  0006  GetLocalTime
+	06793bb0  <none>  0007  GetLogicalProcessorInformation
+	06793bb8  <none>  0015  GetSystemTime
+	06793bc0  <none>  0018  GetSystemTimeAsFileTime
+	06793bc8  <none>  001d  GetTickCount64
+	06793bd0  <none>  0023  GlobalMemoryStatusEx
+
+ 06791c44	06792768 00000000 00000000 067988d7 06793be0
+
+	DLL Name: api-ms-win-core-debug-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793be0  <none>  0005  IsDebuggerPresent
+	06793be8  <none>  0006  OutputDebugStringA
+
+ 06791c58	06792780 00000000 00000000 067988f8 06793bf8
+
+	DLL Name: api-ms-win-core-windowserrorreporting-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793bf8  <none>  0009  WerRegisterFile
+
+ 06791c6c	06792790 00000000 00000000 06798929 06793c08
+
+	DLL Name: d3d12_xs.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793c08  <none>  0001  D3D12ConfigureVirtualMemoryX
+	06793c10  <none>  0007  D3D12SerializeVersionedRootSignature
+	06793c18  <none>  0009  D3D12XboxCreateDevice
+
+ 06791c80	067927b0 00000000 00000000 06798936 06793c28
+
+	DLL Name: ADVAPI32.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793c28  <none>  0251  RegCloseKey
+	06793c30  <none>  0285  RegOpenKeyW
+	06793c38  <none>  028f  RegQueryValueExW
+
+ 06791c94	067927d0 00000000 00000000 06798943 06793c48
+
+	DLL Name: ext-ms-win-rtcore-ntuser-window-ansi-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793c48  <none>  0001  CreateWindowExA
+	06793c50  <none>  0002  DefWindowProcA
+	06793c58  <none>  0006  RegisterClassExA
+
+ 06791ca8	067927f0 00000000 00000000 06798973 06793c68
+
+	DLL Name: ext-ms-win-rtcore-ntuser-window-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793c68  <none>  0011  ShowWindow
+
+ 06791cbc	06792800 00000000 00000000 0679899e 06793c78
+
+	DLL Name: ext-ms-win-rtcore-ntuser-message-ansi-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793c78  <none>  0000  DispatchMessageA
+	06793c80  <none>  0002  PeekMessageA
+
+ 06791cd0	06792818 00000000 00000000 067989cf 06793c90
+
+	DLL Name: ext-ms-win-rtcore-ntuser-message-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793c90  <none>  0013  TranslateMessage
+
+ 06791ce4	06792828 00000000 00000000 067989fb 06793ca0
+
+	DLL Name: WS2_32.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793ca0    111  <none> <none>
+	06793ca8    115  <none> <none>
+	06793cb0    151  <none> <none>
+	06793cb8      1  <none> <none>
+	06793cc0      2  <none> <none>
+	06793cc8      3  <none> <none>
+	06793cd0      4  <none> <none>
+	06793cd8  <none>  00a5  freeaddrinfo
+	06793ce0  <none>  00a6  getaddrinfo
+	06793ce8     52  <none> <none>
+	06793cf0     57  <none> <none>
+	06793cf8      6  <none> <none>
+	06793d00      7  <none> <none>
+	06793d08      9  <none> <none>
+	06793d10     11  <none> <none>
+	06793d18     10  <none> <none>
+	06793d20     13  <none> <none>
+	06793d28     16  <none> <none>
+	06793d30     17  <none> <none>
+	06793d38     18  <none> <none>
+	06793d40     19  <none> <none>
+	06793d48     20  <none> <none>
+	06793d50     21  <none> <none>
+	06793d58     22  <none> <none>
+	06793d60     23  <none> <none>
+
+ 06791cf8	067928f8 00000000 00000000 06798a06 06793d70
+
+	DLL Name: api-ms-win-core-string-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793d70  <none>  0006  MultiByteToWideChar
+	06793d78  <none>  0007  WideCharToMultiByte
+
+ 06791d0c	06792910 00000000 00000000 06798a28 06793d88
+
+	DLL Name: api-ms-win-core-file-l2-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793d88  <none>  0009  MoveFileExW
+
+ 06791d20	06792920 00000000 00000000 06798a48 06793d98
+
+	DLL Name: api-ms-win-core-timezone-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793d98  <none>  0001  FileTimeToSystemTime
+	06793da0  <none>  000a  SystemTimeToFileTime
+
+ 06791d34	06792938 00000000 00000000 06798a6c 06793db0
+
+	DLL Name: api-ms-win-core-sysinfo-l1-2-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793db0  <none>  0019  GetSystemTimePreciseAsFileTime
+
+ 06791d48	06792948 00000000 00000000 06798a8f 06793dc0
+
+	DLL Name: api-ms-win-core-com-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793dc0  <none>  0008  CoCreateGuid
+	06793dc8  <none>  0009  CoCreateInstance
+	06793dd0  <none>  0028  CoInitializeEx
+	06793dd8  <none>  0043  CoTaskMemFree
+	06793de0  <none>  0046  CoUninitialize
+	06793de8  <none>  0050  PropVariantClear
+	06793df0  <none>  0054  StringFromGUID2
+
+ 06791d5c	06792988 00000000 00000000 06798aae 06793e00
+
+	DLL Name: MFPlat.DLL
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793e00  <none>  001c  MFCreateAttributes
+	06793e08  <none>  002b  MFCreateMediaType
+	06793e10  <none>  0032  MFCreateSourceResolver
+	06793e18  <none>  0054  MFGetSystemTime
+	06793e20  <none>  007b  MFShutdown
+	06793e28  <none>  007c  MFStartup
+
+ 06791d70	067929c0 00000000 00000000 06798ab9 06793e38
+
+	DLL Name: MFReadWrite.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793e38  <none>  0005  MFCreateSourceReaderFromMediaSource
+
+ 06791d84	067929d0 00000000 00000000 06798ac9 06793e48
+
+	DLL Name: WINHTTP.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793e48  <none>  0004  WinHttpAddRequestHeaders
+	06793e50  <none>  0008  WinHttpCloseHandle
+	06793e58  <none>  0009  WinHttpConnect
+	06793e60  <none>  0018  WinHttpCrackUrl
+	06793e68  <none>  0031  WinHttpOpen
+	06793e70  <none>  0032  WinHttpOpenRequest
+	06793e78  <none>  003a  WinHttpQueryDataAvailable
+	06793e80  <none>  003b  WinHttpQueryHeaders
+	06793e88  <none>  003e  WinHttpReadData
+	06793e90  <none>  0042  WinHttpReceiveResponse
+	06793e98  <none>  0048  WinHttpSendRequest
+	06793ea0  <none>  004b  WinHttpSetOption
+	06793ea8  <none>  004e  WinHttpSetStatusCallback
+	06793eb0  <none>  004f  WinHttpSetTimeouts
+	06793eb8  <none>  0059  WinHttpWriteData
+
+ 06791d98	06792a50 00000000 00000000 06798ad5 06793ec8
+
+	DLL Name: api-ms-win-core-rtlsupport-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793ec8  <none>  0002  RtlCaptureContext
+	06793ed0  <none>  000b  RtlLookupFunctionEntry
+	06793ed8  <none>  0011  RtlVirtualUnwind
+
+ 06791dac	06792a70 00000000 00000000 06798afb 06793ee8
+
+	DLL Name: api-ms-win-core-synch-l1-2-1.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793ee8  <none>  0010  CreateSemaphoreW
+	06793ef0  <none>  0065  WaitForMultipleObjects
+
+ 06791dc0	06792a88 00000000 00000000 06798b1c 06793f00
+
+	DLL Name: api-ms-win-core-libraryloader-l1-2-1.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793f00  <none>  0040  LoadLibraryW
+
+ 06791dd4	06792a98 00000000 00000000 06798b45 06793f10
+
+	DLL Name: GameInput.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793f10      1  <none> <none>
+
+ 06791de8	06792aa8 00000000 00000000 06798b53 06793f20
+
+	DLL Name: api-ms-win-core-string-obsolete-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793f20  <none>  0003  lstrcmpW
+
+ 06791dfc	06792ab8 00000000 00000000 06798b7e 06793f30
+
+	DLL Name: chad.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793f30  <none>  0000  XDspActivate
+	06793f38  <none>  0002  XDspConnectWithMaximumStreamLimit
+	06793f40  <none>  0003  XDspDeactivate
+	06793f48  <none>  0004  XDspDisconnect
+	06793f50  <none>  0005  XDspSubmitCommand
+
+ 06791e10	06792ae8 00000000 00000000 06798b87 06793f60
+
+	DLL Name: xg_xs.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793f60  <none>  000c  XGCreateTextureComputer
+	06793f68  <none>  0017  XGSuggestSwizzleMode
+
+ 06791e24	06792b00 00000000 00000000 06798b91 06793f78
+
+	DLL Name: XboxBvhBuilder.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793f78  <none>  0000  ??0XboxBvhBuilder@@QEAA@PEAUID3D12Device11@@_N@Z
+	06793f80  <none>  0001  ??1XboxBvhBuilder@@QEAA@XZ
+	06793f88  <none>  0003  ?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList6@@IPEBUD3D12XBOX_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_BATCHED_DESC2@@@Z
+	06793f90  <none>  0004  ?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList4@@_K1W4D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE@@@Z
+	06793f98  <none>  0006  ?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@QEAAXPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS@@PEBUD3D12XBOX_XDXR_STREAM_DESC@@PEAUD3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO@@@Z
+	06793fa0  <none>  0007  ?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@QEAAJPEAUID3D12GraphicsCommandList8@@IPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@PEB_K@Z
+	06793fa8  <none>  000a  ?Set64BitMortonCodes@XboxBvhBuilder@@QEAAX_N@Z
+
+ 06791e38	06792b40 00000000 00000000 06798ba4 06793fb8
+
+	DLL Name: XCRDAPI.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793fb8  <none>  0000  DStorageGetFactory
+
+ 06791e4c	06792b50 00000000 00000000 06798bb0 06793fc8
+
+	DLL Name: amd_fidelityfx_loader_xbox.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793fc8  <none>  0001  ffxCreateContext
+	06793fd0  <none>  0002  ffxDestroyContext
+	06793fd8  <none>  0003  ffxDispatch
+	06793fe0  <none>  0004  ffxQuery
+
+ 06791e60	06792b78 00000000 00000000 06798bcf 06793ff0
+
+	DLL Name: libHttpClient.GDK.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06793ff0  <none>  0003  HCCleanupAsync
+	06793ff8  <none>  0009  HCHttpCallCloseHandle
+	06794000  <none>  000a  HCHttpCallCreate
+	06794008  <none>  000b  HCHttpCallDuplicateHandle
+	06794010  <none>  000f  HCHttpCallGetRequestUrl
+	06794018  <none>  0010  HCHttpCallPerformAsync
+	06794020  <none>  0015  HCHttpCallRequestGetHeaderAtIndex
+	06794028  <none>  0017  HCHttpCallRequestGetNumHeaders
+	06794030  <none>  0018  HCHttpCallRequestGetRequestBodyBytes
+	06794038  <none>  001b  HCHttpCallRequestGetRetryAllowed
+	06794040  <none>  001c  HCHttpCallRequestGetRetryCacheId
+	06794048  <none>  001d  HCHttpCallRequestGetRetryDelay
+	06794050  <none>  001e  HCHttpCallRequestGetTimeout
+	06794058  <none>  001f  HCHttpCallRequestGetTimeoutWindow
+	06794060  <none>  0020  HCHttpCallRequestGetUrl
+	06794068  <none>  0022  HCHttpCallRequestSetHeader
+	06794070  <none>  0025  HCHttpCallRequestSetRequestBodyBytes
+	06794078  <none>  0027  HCHttpCallRequestSetRequestBodyString
+	06794080  <none>  0028  HCHttpCallRequestSetRetryAllowed
+	06794088  <none>  0029  HCHttpCallRequestSetRetryCacheId
+	06794090  <none>  002a  HCHttpCallRequestSetRetryDelay
+	06794098  <none>  002c  HCHttpCallRequestSetTimeout
+	067940a0  <none>  002d  HCHttpCallRequestSetTimeoutWindow
+	067940a8  <none>  002e  HCHttpCallRequestSetUrl
+	067940b0  <none>  0032  HCHttpCallResponseGetHeader
+	067940b8  <none>  0033  HCHttpCallResponseGetHeaderAtIndex
+	067940c0  <none>  0034  HCHttpCallResponseGetNetworkErrorCode
+	067940c8  <none>  0035  HCHttpCallResponseGetNumHeaders
+	067940d0  <none>  0036  HCHttpCallResponseGetPlatformNetworkErrorMessage
+	067940d8  <none>  0037  HCHttpCallResponseGetResponseBodyBytes
+	067940e0  <none>  0038  HCHttpCallResponseGetResponseBodyBytesSize
+	067940e8  <none>  003a  HCHttpCallResponseGetResponseString
+	067940f0  <none>  003b  HCHttpCallResponseGetStatusCode
+	067940f8  <none>  0046  HCHttpCallSetTracing
+	06794100  <none>  0048  HCInitialize
+	06794108  <none>  005c  HCSettingsGetTraceLevel
+	06794110  <none>  005f  HCTraceImplMessage
+	06794118  <none>  0064  HCTraceSetEtwEnabled
+
+ 06791e74	06792cb0 00000000 00000000 06798be5 06794128
+
+	DLL Name: api-ms-win-core-namedpipe-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794128  <none>  000a  SetNamedPipeHandleState
+	06794130  <none>  000c  WaitNamedPipeW
+
+ 06791e88	06792cc8 00000000 00000000 06798c0a 06794140
+
+	DLL Name: xapu.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794140  <none>  0000  XApuConnect
+	06794148  <none>  0001  XApuDequeueResult
+	06794150  <none>  0002  XApuDisconnect
+	06794158  <none>  0003  XApuEnqueueCommand
+	06794160  <none>  0004  XApuGetResultCount
+
+ 06791e9c	06792cf8 00000000 00000000 06798c13 06794170
+
+	DLL Name: AcpHal.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794170  <none>  0000  AcpHalAllocateShapeContexts
+	06794178  <none>  0001  AcpHalCreate
+	06794180  <none>  0002  AcpHalReleaseShapeContexts
+	06794188  <none>  0003  ApuAlloc
+	06794190  <none>  0004  ApuCreateHeap
+	06794198  <none>  0005  ApuFree
+	067941a0  <none>  0007  ApuIsVirtualAddressValid
+	067941a8  <none>  0008  ApuMapApuAddress
+	067941b0  <none>  0009  ApuMapVirtualAddress
+
+ 06791eb0	06792d48 00000000 00000000 06798c1e 067941c0
+
+	DLL Name: Bink2Scarlett.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067941c0  <none>  0001  BinkClose
+	067941c8  <none>  0006  BinkDoFrame
+	067941d0  <none>  0008  BinkDoFrameAsyncMulti
+	067941d8  <none>  0009  BinkDoFrameAsyncWait
+	067941e0  <none>  000c  BinkFreeGlobals
+	067941e8  <none>  000e  BinkGetFrameBuffersInfo
+	067941f0  <none>  0010  BinkGetKeyFrame
+	067941f8  <none>  0011  BinkGetPlatformInfo
+	06794200  <none>  0019  BinkGoto
+	06794208  <none>  001b  BinkNextFrame
+	06794210  <none>  001e  BinkOpenWithOptions
+	06794218  <none>  0020  BinkPause
+	06794220  <none>  0021  BinkRegisterFrameBuffers
+	06794228  <none>  0024  BinkRequestStopAsyncThreadsMulti
+	06794230  <none>  002b  BinkSetMemory
+	06794238  <none>  002c  BinkSetOSFileCallbacks
+	06794240  <none>  0030  BinkSetSoundSystem
+	06794248  <none>  0035  BinkSetVolume
+	06794250  <none>  0036  BinkSetWillLoop
+	06794258  <none>  0037  BinkShouldSkip
+	06794260  <none>  0038  BinkStartAsyncThread
+	06794268  <none>  0043  BinkWait
+	06794270  <none>  0045  BinkWaitStopAsyncThreadsMulti
+
+ 06791ec4	06792e08 00000000 00000000 06798c30 06794280
+
+	DLL Name: api-ms-win-core-datetime-l1-1-1.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794280  <none>  0001  GetDateFormatEx
+	06794288  <none>  0005  GetTimeFormatEx
+
+ 06791ed8	06792e20 00000000 00000000 06798c54 06794298
+
+	DLL Name: bcrypt.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794298  <none>  0002  BCryptCloseAlgorithmProvider
+	067942a0  <none>  001f  BCryptGenRandom
+	067942a8  <none>  0029  BCryptOpenAlgorithmProvider
+
+ 06791eec	06792e40 00000000 00000000 06798c5f 067942b8
+
+	DLL Name: api-ms-win-core-heap-l2-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067942b8  <none>  000a  LocalFree
+
+ 06791f00	06792e50 00000000 00000000 06798c7f 067942c8
+
+	DLL Name: api-ms-win-core-interlocked-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067942c8  <none>  0000  InitializeSListHead
+
+ 06791f14	06792e60 00000000 00000000 06798ca6 067942d8
+
+	DLL Name: VCRUNTIME140.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067942d8  <none>  0001  _CxxThrowException
+	067942e0  <none>  0008  __C_specific_handler
+	067942e8  <none>  000e  __CxxFrameHandler3
+	067942f0  <none>  0018  __RTDynamicCast
+	067942f8  <none>  001b  __current_exception
+	06794300  <none>  001c  __current_exception_context
+	06794308  <none>  001d  __intrinsic_setjmp
+	06794310  <none>  0021  __std_exception_copy
+	06794318  <none>  0022  __std_exception_destroy
+	06794320  <none>  0023  __std_terminate
+	06794328  <none>  0024  __std_type_info_compare
+	06794330  <none>  0036  _purecall
+	06794338  <none>  0037  _set_purecall_handler
+	06794340  <none>  0039  longjmp
+	06794348  <none>  003a  memchr
+	06794350  <none>  003b  memcmp
+	06794358  <none>  003c  memcpy
+	06794360  <none>  003d  memmove
+	06794368  <none>  003e  memset
+	06794370  <none>  0040  strchr
+	06794378  <none>  0041  strrchr
+	06794380  <none>  0042  strstr
+	06794388  <none>  0045  wcsrchr
+
+ 06791f28	06792f20 00000000 00000000 06798cb7 06794398
+
+	DLL Name: VCRUNTIME140_1.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794398  <none>  0000  __CxxFrameHandler4
+
+ 06791f3c	06792f30 00000000 00000000 06798cca 067943a8
+
+	DLL Name: api-ms-win-crt-stdio-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067943a8  <none>  0000  __acrt_iob_func
+	067943b0  <none>  0001  __p__commode
+	067943b8  <none>  0003  __stdio_common_vfprintf
+	067943c0  <none>  0007  __stdio_common_vfwprintf
+	067943c8  <none>  000c  __stdio_common_vsnwprintf_s
+	067943d0  <none>  000d  __stdio_common_vsprintf
+	067943d8  <none>  000f  __stdio_common_vsprintf_s
+	067943e0  <none>  0010  __stdio_common_vsscanf
+	067943e8  <none>  0011  __stdio_common_vswprintf
+	067943f0  <none>  0013  __stdio_common_vswprintf_s
+	067943f8  <none>  0014  __stdio_common_vswscanf
+	06794400  <none>  002f  _fseeki64
+	06794408  <none>  0039  _get_stream_buffer_pointers
+	06794410  <none>  0054  _set_fmode
+	06794418  <none>  0062  _wfopen
+	06794420  <none>  0074  fclose
+	06794428  <none>  0077  fflush
+	06794430  <none>  0078  fgetc
+	06794438  <none>  0079  fgetpos
+	06794440  <none>  007d  fopen
+	06794448  <none>  007f  fputc
+	06794450  <none>  0083  fread
+	06794458  <none>  0087  fseek
+	06794460  <none>  0088  fsetpos
+	06794468  <none>  0089  ftell
+	06794470  <none>  008a  fwrite
+	06794478  <none>  0096  rewind
+	06794480  <none>  0098  setvbuf
+	06794488  <none>  009d  ungetc
+
+ 06791f50	06793020 00000000 00000000 06798cea 06794498
+
+	DLL Name: api-ms-win-crt-runtime-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794498  <none>  0004  __p___argc
+	067944a0  <none>  0005  __p___argv
+	067944a8  <none>  0015  _c_exit
+	067944b0  <none>  0016  _cexit
+	067944b8  <none>  0018  _configure_narrow_argv
+	067944c0  <none>  001e  _crt_atexit
+	067944c8  <none>  0021  _errno
+	067944d0  <none>  0023  _exit
+	067944d8  <none>  0027  _get_errno
+	067944e0  <none>  002b  _get_narrow_winmain_command_line
+	067944e8  <none>  0033  _initialize_narrow_environment
+	067944f0  <none>  0034  _initialize_onexit_table
+	067944f8  <none>  0036  _initterm
+	06794500  <none>  0037  _initterm_e
+	06794508  <none>  0038  _invalid_parameter_noinfo
+	06794510  <none>  0039  _invalid_parameter_noinfo_noreturn
+	06794518  <none>  003c  _register_onexit_function
+	06794520  <none>  003d  _register_thread_local_exe_atexit_callback
+	06794528  <none>  0040  _seh_filter_exe
+	06794530  <none>  0042  _set_app_type
+	06794538  <none>  0045  _set_errno
+	06794540  <none>  0047  _set_invalid_parameter_handler
+	06794548  <none>  0054  abort
+	06794550  <none>  0055  exit
+	06794558  <none>  0067  terminate
+
+ 06791f64	067930f0 00000000 00000000 06798d0c 06794568
+
+	DLL Name: api-ms-win-crt-locale-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794568  <none>  0008  _configthreadlocale
+	06794570  <none>  0012  localeconv
+
+ 06791f78	06793108 00000000 00000000 06798d2d 06794580
+
+	DLL Name: api-ms-win-crt-time-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794580  <none>  0011  _difftime64
+	06794588  <none>  0014  _ftime64
+	06794590  <none>  001f  _gmtime64
+	06794598  <none>  0020  _gmtime64_s
+	067945a0  <none>  0024  _localtime64_s
+	067945a8  <none>  0026  _mkgmtime64
+	067945b0  <none>  0028  _mktime64
+	067945b8  <none>  0030  _time64
+	067945c0  <none>  0046  strftime
+
+ 06791f8c	06793158 00000000 00000000 06798d4c 067945d0
+
+	DLL Name: api-ms-win-crt-math-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067945d0  <none>  0009  __setusermatherr
+	067945d8  <none>  0019  _dtest
+	067945e0  <none>  0025  _fdsign
+	067945e8  <none>  0027  _fdtest
+	067945f0  <none>  004a  acos
+	067945f8  <none>  004b  acosf
+	06794600  <none>  004f  asin
+	06794608  <none>  0050  asinf
+	06794610  <none>  0054  atan
+	06794618  <none>  0055  atan2
+	06794620  <none>  0056  atan2f
+	06794628  <none>  0057  atanf
+	06794630  <none>  0074  cbrtf
+	06794638  <none>  007d  ceilf
+	06794640  <none>  0090  cos
+	06794648  <none>  0091  cosf
+	06794650  <none>  00b0  erff
+	06794658  <none>  00b2  exp
+	06794660  <none>  00b3  exp2
+	06794668  <none>  00b4  exp2f
+	06794670  <none>  00b6  expf
+	06794678  <none>  00c9  fmod
+	06794680  <none>  00ca  fmodf
+	06794688  <none>  00da  log
+	06794690  <none>  00dc  log10f
+	06794698  <none>  00e0  log2
+	067946a0  <none>  00e1  log2f
+	067946a8  <none>  00e6  logf
+	067946b0  <none>  00eb  lroundf
+	067946b8  <none>  00ed  modf
+	067946c0  <none>  00ee  modff
+	067946c8  <none>  00f6  nextafterf
+	067946d0  <none>  00f9  nexttowardf
+	067946d8  <none>  00fe  pow
+	067946e0  <none>  00ff  powf
+	067946e8  <none>  0101  remainderf
+	067946f0  <none>  0112  sin
+	067946f8  <none>  0113  sinf
+	06794700  <none>  0115  sinhf
+	06794708  <none>  0118  tan
+	06794710  <none>  0119  tanf
+
+ 06791fa0	067932a8 00000000 00000000 06798d6b 06794720
+
+	DLL Name: api-ms-win-crt-convert-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794720  <none>  0017  _itoa
+	06794728  <none>  0021  _strtoi64
+	06794730  <none>  0027  _strtoui64
+	06794738  <none>  004f  atof
+	06794740  <none>  0050  atoi
+	06794748  <none>  0052  atoll
+	06794750  <none>  005e  strtod
+	06794758  <none>  005f  strtof
+	06794760  <none>  0061  strtol
+	06794768  <none>  0063  strtoll
+	06794770  <none>  0064  strtoul
+	06794778  <none>  0065  strtoull
+
+ 06791fb4	06793310 00000000 00000000 06798d8d 06794788
+
+	DLL Name: api-ms-win-crt-filesystem-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	06794788  <none>  0016  _lock_file
+	06794790  <none>  0024  _unlock_file
+	06794798  <none>  003c  _wstat64
+	067947a0  <none>  003f  remove
+
+ 06791fc8	06793338 00000000 00000000 06798db2 067947b0
+
+	DLL Name: api-ms-win-crt-string-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067947b0  <none>  002a  _stricmp
+	067947b8  <none>  0034  _strnicmp
+	067947c0  <none>  004c  _wcsicoll
+	067947c8  <none>  0054  _wcsnicmp
+	067947d0  <none>  0064  isalnum
+	067947d8  <none>  0065  isalpha
+	067947e0  <none>  0068  isdigit
+	067947e8  <none>  006b  islower
+	067947f0  <none>  006e  isspace
+	067947f8  <none>  007e  isxdigit
+	06794800  <none>  0084  strcat
+	06794808  <none>  0085  strcat_s
+	06794810  <none>  0086  strcmp
+	06794818  <none>  0088  strcpy
+	06794820  <none>  0089  strcpy_s
+	06794828  <none>  008a  strcspn
+	06794830  <none>  008b  strlen
+	06794838  <none>  008c  strncat
+	06794840  <none>  008e  strncmp
+	06794848  <none>  008f  strncpy
+	06794850  <none>  0090  strncpy_s
+	06794858  <none>  0092  strpbrk
+	06794860  <none>  0094  strtok
+	06794868  <none>  0095  strtok_s
+	06794870  <none>  0097  tolower
+	06794878  <none>  0098  toupper
+	06794880  <none>  009d  wcscat_s
+	06794888  <none>  009e  wcscmp
+	06794890  <none>  009f  wcscoll
+	06794898  <none>  00a3  wcslen
+	067948a0  <none>  00a7  wcsncpy
+
+ 06791fdc	06793438 00000000 00000000 06798dd3 067948b0
+
+	DLL Name: api-ms-win-crt-utility-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067948b0  <none>  0010  bsearch
+	067948b8  <none>  0019  qsort
+	067948c0  <none>  001b  rand
+	067948c8  <none>  001d  srand
+
+ 06791ff0	06793460 00000000 00000000 06798df5 067948d8
+
+	DLL Name: api-ms-win-crt-heap-l1-1-0.dll
+	vma:     Ordinal  Hint  Member-Name  Bound-To
+	067948d8  <none>  0016  _set_new_mode
+	067948e0  <none>  0017  calloc
+	067948e8  <none>  0018  free
+	067948f0  <none>  0019  malloc
+	067948f8  <none>  001a  realloc
+
+ 06792004	00000000 00000000 00000000 00000000 00000000
+
+There is an export table in .rdata at 0x46791a50
+

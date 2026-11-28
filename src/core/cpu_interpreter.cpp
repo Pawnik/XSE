@@ -71,13 +71,57 @@ CPUInterpreter::CPUInterpreter(
         engine_ = nullptr;
         return;
     }
+
+    if (!SaveContext(initialContext_)) {
+        initialContext_.reset();
+        uc_close(engine_);
+        engine_ = nullptr;
+    }
 }
 
 CPUInterpreter::~CPUInterpreter() {
+    initialContext_.reset();
     if (engine_) {
         uc_close(engine_);
         engine_ = nullptr;
     }
+}
+
+void CPUInterpreter::ContextDeleter::operator()(uc_context* context) const noexcept {
+    uc_context_free(context);
+}
+
+bool CPUInterpreter::SaveContext(NativeContext& context) {
+    if (!engine_) {
+        return false;
+    }
+    if (!context) {
+        uc_context* storage = nullptr;
+        if (uc_context_alloc(engine_, &storage) != UC_ERR_OK) {
+            return false;
+        }
+        context.reset(storage);
+    }
+    return uc_context_save(engine_, context.get()) == UC_ERR_OK;
+}
+
+bool CPUInterpreter::RestoreContext(const NativeContext& context) {
+    auto* source = context ? context.get() : initialContext_.get();
+    return engine_ && source && uc_context_restore(engine_, source) == UC_ERR_OK;
+}
+
+bool CPUInterpreter::ReadRegister(int id, std::span<std::byte> output) const {
+    size_t size = output.size();
+    return engine_ && uc_reg_read2(engine_, id, output.data(), &size) == UC_ERR_OK;
+}
+
+bool CPUInterpreter::WriteRegister(int id, std::span<const std::byte> input) {
+    size_t size = input.size();
+    return engine_ && uc_reg_write2(engine_, id, input.data(), &size) == UC_ERR_OK;
+}
+
+void CPUInterpreter::RequestYield() noexcept {
+    yieldRequested_ = true;
 }
 
 uint32_t CPUInterpreter::ConvertPermissions(
@@ -194,6 +238,7 @@ bool CPUInterpreter::SyncMemoryToEngine() {
             continue;
         }
 
+        const auto permissionIt = pagePermissions_.find(address);
         if (versionIt->second != page.version) {
             if (!memory_.ReadPage(address, buffer)) {
                 return false;
@@ -208,11 +253,18 @@ bool CPUInterpreter::SyncMemoryToEngine() {
                 return false;
             }
 
+            const bool wasExecutable = permissionIt != pagePermissions_.end() &&
+                memory::HasPermission(permissionIt->second, memory::MemoryPermission::Execute);
+            const bool isExecutable =
+                memory::HasPermission(page.permissions, memory::MemoryPermission::Execute);
+            if ((wasExecutable || isExecutable) &&
+                uc_ctl_remove_cache(engine_, address, address + buffer.size()) != UC_ERR_OK) {
+                return false;
+            }
+
             versionIt->second = page.version;
             dirtyPages_.erase(address);
         }
-
-        const auto permissionIt = pagePermissions_.find(address);
 
         if (permissionIt == pagePermissions_.end() ||
             permissionIt->second != page.permissions) {
@@ -485,6 +537,10 @@ bool CPUInterpreter::UnregisterImportApi(std::string_view name) {
     return importDispatcher_.Unregister(name);
 }
 
+bool CPUInterpreter::HasImportApi(std::string_view name) const {
+    return importDispatcher_.Contains(name);
+}
+
 bool CPUInterpreter::RegisterNamedImport(
     uint64_t address,
     std::string name
@@ -554,6 +610,7 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
     stopSize_ = 0;
     hookStopReason_ = StepResult::Executed;
     importDispatched_ = false;
+    yieldRequested_ = false;
 
     while (instructionsExecuted_ < maximumInstructions) {
         const uint64_t remaining =
@@ -610,6 +667,9 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
         }
 
         if (importDispatched_) {
+            if (yieldRequested_) {
+                return {StepResult::Yielded, instructionsExecuted_};
+            }
             importDispatched_ = false;
             continue;
         }

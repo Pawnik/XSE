@@ -1,5 +1,6 @@
-﻿#include "xse/kernel_object_api.hpp"
+#include "xse/kernel_object_api.hpp"
 #include "xse/emulator.hpp"
+#include "xse/module_manager.hpp"
 #include "xse/kernel_services.hpp"
 #include "xse/import_dispatcher.hpp"
 
@@ -36,7 +37,12 @@ constexpr NTSTATUS StatusUnsuccessful =
 }
 
 void RegisterKernelObjectImports(Emulator& emulator, KernelServices& services) {
-    emulator.RegisterImportApi("NtCreateEvent",
+    const auto registerImport = [&emulator](const char* name, ImportDispatcher::Handler handler) {
+        emulator.GetModuleManager().RegisterSystemImport("ntdll.dll", name, handler);
+        emulator.RegisterImportApi(name, std::move(handler));
+    };
+
+    registerImport("NtCreateEvent",
         [&services](GuestCallContext& call) -> bool {
             const uint64_t outputHandle = call.Argument(0);
             const uint32_t eventType = static_cast<uint32_t>(call.Argument(3));
@@ -55,31 +61,31 @@ void RegisterKernelObjectImports(Emulator& emulator, KernelServices& services) {
             return call.ReturnStatus(STATUS_SUCCESS);
         });
 
-    emulator.RegisterImportApi("NtSetEvent",
+    registerImport("NtSetEvent",
         [&services](GuestCallContext& call) -> bool {
             return call.ReturnStatus(
                 services.SetEvent(call.Argument(0)));
         });
 
-    emulator.RegisterImportApi("NtClearEvent",
+    registerImport("NtClearEvent",
         [&services](GuestCallContext& call) -> bool {
             return call.ReturnStatus(
                 services.ResetEvent(call.Argument(0)));
         });
 
-    emulator.RegisterImportApi("NtPulseEvent",
+    registerImport("NtPulseEvent",
         [&services](GuestCallContext& call) -> bool {
             return call.ReturnStatus(
                 services.PulseEvent(call.Argument(0)));
         });
 
-    emulator.RegisterImportApi("NtClose",
+    registerImport("NtClose",
         [&services](GuestCallContext& call) -> bool {
             return call.ReturnStatus(
                 services.CloseHandle(call.Argument(0)));
         });
 
-    emulator.RegisterImportApi("NtCreateSemaphore",
+    registerImport("NtCreateSemaphore",
         [&services](GuestCallContext& call) -> bool {
             const uint64_t outputHandle = call.Argument(0);
             const int32_t initialCount =
@@ -105,7 +111,7 @@ void RegisterKernelObjectImports(Emulator& emulator, KernelServices& services) {
             return call.ReturnStatus(STATUS_SUCCESS);
         });
 
-    emulator.RegisterImportApi("NtReleaseSemaphore",
+    registerImport("NtReleaseSemaphore",
         [&services](GuestCallContext& call) -> bool {
             const GuestHandle handle = call.Argument(0);
             const int32_t releaseCount =
@@ -128,7 +134,7 @@ void RegisterKernelObjectImports(Emulator& emulator, KernelServices& services) {
             return call.ReturnStatus(status);
         });
 
-    emulator.RegisterImportApi("NtDuplicateObject",
+    registerImport("NtDuplicateObject",
         [&services](GuestCallContext& call) -> bool {
             const uint64_t sourceProcess = call.Argument(0);
             const GuestHandle sourceHandle = call.Argument(1);
@@ -180,7 +186,7 @@ void RegisterKernelObjectImports(Emulator& emulator, KernelServices& services) {
 
             return call.ReturnStatus(STATUS_SUCCESS);
         });
-    emulator.RegisterImportApi("NtCreateMutant",
+    registerImport("NtCreateMutant",
         [&services](GuestCallContext& call) -> bool {
             const uint64_t outputHandle = call.Argument(0);
             if (outputHandle == 0)
@@ -196,7 +202,7 @@ void RegisterKernelObjectImports(Emulator& emulator, KernelServices& services) {
             return call.ReturnStatus(STATUS_SUCCESS);
         });
 
-    emulator.RegisterImportApi("NtReleaseMutant",
+    registerImport("NtReleaseMutant",
         [&services](GuestCallContext& call) -> bool {
             return call.ReturnStatus(
                 services.ReleaseMutant(

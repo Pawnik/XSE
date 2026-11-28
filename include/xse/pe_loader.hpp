@@ -53,6 +53,8 @@ struct LoadResult {
     uint64_t imageBase = 0;
     uint64_t entryPoint = 0;
     uint32_t imageSize = 0;
+    uint64_t stackReserve = 0;
+    uint64_t stackCommit = 0;
     uint32_t timestamp = 0;
     uint16_t characteristics = 0;
     bool isDll = false;
@@ -61,6 +63,7 @@ struct LoadResult {
 
     std::vector<ImportSymbol> imports;
     std::vector<ExportSymbol> exports;
+    uint32_t runtimeFunctionRva = 0;
     std::vector<RuntimeFunction> runtimeFunctions;
 
     std::optional<TLSMetadata> tls;
@@ -81,6 +84,25 @@ public:
         uint64_t loadBase = 0,
         const ImportResolver& resolver = {},
         std::string moduleName = {}
+    );
+
+private:
+    friend class ModuleManager;
+
+    static LoadResult MapImage(
+        Emulator& emulator,
+        std::span<const std::byte> file,
+        uint64_t requestedBase,
+        std::string moduleName,
+        bool allowRelocation,
+        std::vector<memory::MemoryPermission>& permissions
+    );
+
+    static std::string BindImports(
+        Emulator& emulator,
+        LoadResult& image,
+        const ImportResolver& resolver,
+        std::span<const memory::MemoryPermission> permissions
     );
 };
 

@@ -128,13 +128,11 @@ NTSTATUS KernelServices::ReleaseMutant(
         : STATUS_ACCESS_DENIED;
 }
 
-WaitResultInfo KernelServices::WaitObject(
-    GuestHandle handle,
+WaitResultInfo KernelServices::WaitForObject(
+    const std::shared_ptr<KernelObject>& object,
     uint64_t timeoutMilliseconds,
     ThreadId threadId
 ) {
-    auto object = objects_.Reference(handle);
-
     if (!object) {
         return {STATUS_INVALID_HANDLE, 0};
     }
@@ -165,6 +163,10 @@ WaitResultInfo KernelServices::WaitObject(
             mutant->Acquire(threadId, timeoutMilliseconds)
         );
     }
+    case ObjectType::Thread:
+        return ConvertWaitResult(
+            std::static_pointer_cast<ThreadObject>(object)->Wait(timeoutMilliseconds)
+        );
     }
 
     return {STATUS_INVALID_PARAMETER, 0};
@@ -175,7 +177,7 @@ WaitResultInfo KernelServices::WaitForSingleObject(
     uint64_t timeoutMilliseconds,
     ThreadId threadId
 ) {
-    return WaitObject(handle, timeoutMilliseconds, threadId);
+    return WaitForObject(objects_.Reference(handle), timeoutMilliseconds, threadId);
 }
 
 WaitResultInfo KernelServices::WaitForMultipleObjects(
@@ -237,6 +239,9 @@ WaitResultInfo KernelServices::WaitForMultipleObjects(
                     (threadId != 0 && mutant->Owner() == threadId);
                 break;
             }
+            case ObjectType::Thread:
+                signaled = std::static_pointer_cast<ThreadObject>(objects[i])->ExitCode().has_value();
+                break;
             }
 
             if (signaled) {
@@ -247,7 +252,7 @@ WaitResultInfo KernelServices::WaitForMultipleObjects(
                 ++signaledCount;
 
                 if (mode == WaitMode::Any) {
-                    auto result = WaitObject(handles[i], 0, threadId);
+                    auto result = WaitForObject(objects[i], 0, threadId);
                     result.index = i;
                     return result;
                 }
@@ -258,7 +263,7 @@ WaitResultInfo KernelServices::WaitForMultipleObjects(
 
         if (mode == WaitMode::All && signaledCount == count) {
             for (uint32_t i = 0; i < count; ++i) {
-                auto result = WaitObject(handles[i], 0, threadId);
+                auto result = WaitForObject(objects[i], 0, threadId);
 
                 if (result.status != STATUS_SUCCESS) {
                     return {result.status, i};

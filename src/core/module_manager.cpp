@@ -1,47 +1,69 @@
-﻿#include "xse/module_manager.hpp"
+#include "xse/module_manager.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <limits>
+#include <array>
+#include <charconv>
+#include <exception>
+#include <unordered_set>
 #include <utility>
 
 namespace xse::loader {
 namespace {
 
-std::string Normalize(std::string_view value) {
-    std::string result;
-    result.reserve(value.size());
+using memory::GuestMemory;
+using memory::MemoryPermission;
 
-    for (unsigned char c : value) {
-        result.push_back(static_cast<char>(std::tolower(c)));
+constexpr uint64_t ThunkStart = 0x0000700000000000ull;
+constexpr uint64_t ThunkEnd = 0x0000710000000000ull;
+constexpr size_t ThunkStride = 16;
+constexpr size_t ThunksPerPage = GuestMemory::PAGE_SIZE / ThunkStride;
+
+std::string LowerAscii(std::string_view value) {
+    std::string result(value);
+    for (char& character : result) {
+        if (character >= 'A' && character <= 'Z') {
+            character += 'a' - 'A';
+        }
     }
-
     return result;
 }
 
-std::string Basename(std::string_view value) {
-    const size_t slash = value.find_last_of("/\\");
+std::string NormalizeModule(std::string_view name) {
+    if (name.empty() ||
+        name.find_first_of("/\\:*?\"<>|") != std::string_view::npos ||
+        name.find('\0') != std::string_view::npos ||
+        name.back() == '.' || name.back() == ' ') {
+        return {};
+    }
 
-    return std::string(
-        slash == std::string_view::npos
-            ? value
-            : value.substr(slash + 1)
-    );
+    auto normalized = LowerAscii(name);
+    if (normalized.find('.') == std::string::npos) {
+        normalized += ".dll";
+    }
+    return normalized;
 }
 
-bool ContainsName(
-    const std::vector<std::string>& names,
-    std::string_view name
-) {
-    const std::string normalized = Normalize(Basename(name));
+std::string_view Basename(std::string_view path) {
+    const auto separator = path.find_last_of("/\\");
+    return separator == std::string_view::npos ? path : path.substr(separator + 1);
+}
 
-    return std::any_of(
-        names.begin(),
-        names.end(),
-        [&](const std::string& item) {
-            return Normalize(Basename(item)) == normalized;
-        }
-    );
+bool IsApiSet(std::string_view library) {
+    return library.starts_with("api-") || library.starts_with("ext-");
+}
+
+std::string ImportKey(
+    std::string_view library, std::string_view symbol, uint16_t ordinal, bool byOrdinal
+) {
+    std::string key(library);
+    key += '\0';
+    key += byOrdinal ? '#' : ':';
+    if (byOrdinal) {
+        key += std::to_string(ordinal);
+    } else {
+        key += symbol;
+    }
+    return key;
 }
 
 LoadResult MakeFailure(std::string message) {
@@ -60,318 +82,304 @@ void ModuleManager::SetModuleProvider(ModuleProvider provider) {
     provider_ = std::move(provider);
 }
 
+bool ModuleManager::RegisterApiSet(std::string_view contract, std::string_view host) {
+    auto contractName = NormalizeModule(contract);
+    auto hostName = NormalizeModule(host);
+    if (!IsApiSet(contractName) || hostName.empty() || IsApiSet(hostName) ||
+        FindLoaded(contractName)) {
+        return false;
+    }
+
+    const auto [entry, inserted] = apiSets_.try_emplace(std::move(contractName), hostName);
+    return inserted || entry->second == hostName;
+}
+
+std::string ModuleManager::ResolveLibrary(std::string_view library) const {
+    auto normalized = NormalizeModule(library);
+    if (!IsApiSet(normalized)) {
+        return normalized;
+    }
+
+    const auto contract = apiSets_.find(normalized);
+    return contract == apiSets_.end() ? std::string{} : contract->second;
+}
+
+bool ModuleManager::RegisterSystemImport(
+    std::string_view library, std::string_view name,
+    kernel::ImportDispatcher::Handler handler
+) {
+    const auto module = ResolveLibrary(library);
+    if (module.empty() || name.empty() || name.find('\0') != std::string_view::npos || !handler) {
+        return false;
+    }
+
+    emulator_.RegisterImportApi(ImportKey(module, name, 0, false), std::move(handler));
+    systemLibraries_.insert(module);
+    return true;
+}
+
+bool ModuleManager::RegisterSystemImport(
+    std::string_view library, uint16_t ordinal,
+    kernel::ImportDispatcher::Handler handler
+) {
+    const auto module = ResolveLibrary(library);
+    if (module.empty() || !handler) {
+        return false;
+    }
+
+    emulator_.RegisterImportApi(ImportKey(module, {}, ordinal, true), std::move(handler));
+    systemLibraries_.insert(module);
+    return true;
+}
+
+std::optional<std::string> ModuleManager::SystemLibrary(std::string_view library) const {
+    auto name = ResolveLibrary(library);
+    if (!systemLibraries_.contains(name)) {
+        return std::nullopt;
+    }
+    return name;
+}
+
+LoadResult ModuleManager::LoadProvidedLibrary(std::string_view library) {
+    const auto name = NormalizeModule(library);
+    if (name.empty()) {
+        return MakeFailure("Invalid guest library name.");
+    }
+    if (const auto* existing = FindLoaded(name)) {
+        return existing->isDll ? LoadModule(name, {}) : MakeFailure("Module is not a guest DLL.");
+    }
+
+    std::optional<std::vector<std::byte>> image;
+    try {
+        if (provider_) {
+            image = provider_(name);
+        }
+    } catch (const std::exception& error) {
+        return MakeFailure("Cannot read " + name + ": " + error.what());
+    }
+    if (!image || image->empty()) {
+        return MakeFailure("Guest DLL unavailable: " + name);
+    }
+    return LoadModule(name, *image);
+}
+
 LoadResult ModuleManager::LoadModule(
     std::string name,
     std::span<const std::byte> image,
     uint64_t requestedBase
 ) {
-    if (name.empty()) {
-        return MakeFailure("Module name cannot be empty.");
-    }
-
-    name = Basename(name);
-
+    name = NormalizeModule(Basename(name));
     if (name.empty()) {
         return MakeFailure("Invalid module name.");
     }
 
-    if (LoadedModule* existing = nullptr; false) {
-        (void)existing;
-    }
-
-    if (const LoadedModule* existing = Find(name)) {
-        auto iterator = std::find_if(
-            modules_.begin(),
-            modules_.end(),
-            [&](const LoadedModule& module) {
-                return &module == existing;
-            }
-        );
-
-        if (iterator == modules_.end() ||
-            iterator->referenceCount == UINT32_MAX) {
+    if (auto* existing = FindLoaded(name)) {
+        if (existing->referenceCount == UINT32_MAX) {
             return MakeFailure("Module reference count overflow.");
         }
 
-        ++iterator->referenceCount;
-
         LoadResult result;
         result.success = true;
-        result.moduleName = iterator->name;
-        result.imageBase = iterator->base;
-        result.entryPoint = iterator->entryPoint;
-        result.imageSize = iterator->imageSize;
-        result.isDll = iterator->isDll;
+        result.moduleName = existing->name;
+        result.imageBase = existing->base;
+        result.entryPoint = existing->entryPoint;
+        result.imageSize = existing->imageSize;
+        result.stackReserve = existing->stackReserve;
+        result.stackCommit = existing->stackCommit;
+        result.isDll = existing->isDll;
+        result.tls = existing->tls;
+        ++existing->referenceCount;
         return result;
     }
 
-    std::vector<std::string> loadingStack;
-    std::vector<std::string> transaction;
+    const size_t firstModule = modules_.size();
+    const size_t firstThunk = thunkOrder_.size();
+    const uint64_t firstLoadOrder = nextLoadOrder_;
+    const auto rollback = [&] {
+        RollbackModules(firstModule);
+        RollbackThunks(firstThunk);
+        nextLoadOrder_ = firstLoadOrder;
+    };
 
-    LoadResult result = LoadModuleInternal(
-        std::move(name),
-        image,
-        requestedBase,
-        true,
-        loadingStack,
-        transaction
-    );
-
-    if (!result.success) {
-        for (auto iterator = transaction.rbegin();
-             iterator != transaction.rend();
-             ++iterator) {
-            const auto module = std::find_if(
-                modules_.begin(),
-                modules_.end(),
-                [&](const LoadedModule& item) {
-                    return Normalize(item.name) == Normalize(*iterator);
-                }
-            );
-
-            if (module != modules_.end()) {
-                emulator_.GetMemory().Unmap(
-                    module->base,
-                    module->mappedSize
-                );
-
-                modules_.erase(module);
-            }
+    try {
+        auto result = LoadModuleInternal(std::move(name), image, requestedBase, 0);
+        if (result.success) {
+            modules_[firstModule].referenceCount = 1;
+        } else {
+            rollback();
         }
+        return result;
+    } catch (...) {
+        rollback();
+        throw;
     }
-
-    return result;
 }
 
 LoadResult ModuleManager::LoadModuleInternal(
     std::string name,
     std::span<const std::byte> image,
     uint64_t requestedBase,
-    bool rootModule,
-    std::vector<std::string>& loadingStack,
-    std::vector<std::string>& transaction
+    unsigned depth
 ) {
-    name = Basename(name);
-
-    if (name.empty()) {
-        return MakeFailure("Invalid dependency module name.");
-    }
-
-    const std::string normalized = Normalize(name);
-
-    if (Find(name)) {
-        return MakeFailure("Module is already loaded: " + name);
-    }
-
-    if (loadingStack.size() >= 64) {
+    if (depth >= 64) {
         return MakeFailure("Module dependency depth limit exceeded.");
     }
 
-    if (std::any_of(
-        loadingStack.begin(),
-        loadingStack.end(),
-        [&](const std::string& item) {
-            return Normalize(item) == normalized;
-        })) {
-        return MakeFailure(
-            "Cyclic module dependency detected: " + name
-        );
-    }
-
-    loadingStack.push_back(name);
-
-    std::vector<std::string> dependencies;
-
-    ImportResolver resolver =
-        [this, &dependencies, &loadingStack, &transaction](
-            std::string_view library,
-            std::string_view symbol,
-            uint16_t ordinal,
-            bool byOrdinal
-        ) -> std::optional<uint64_t> {
-            const std::string dependencyName = Basename(library);
-
-            if (dependencyName.empty()) {
-                return std::nullopt;
-            }
-
-            if (!ContainsName(dependencies, dependencyName)) {
-                if (!Find(dependencyName)) {
-                    if (!provider_) {
-                        return std::nullopt;
-                    }
-
-                    std::optional<std::vector<std::byte>> dependencyImage;
-
-                    try {
-                        dependencyImage = provider_(dependencyName);
-                    }
-                    catch (...) {
-                        return std::nullopt;
-                    }
-
-                    if (!dependencyImage || dependencyImage->empty()) {
-                        return std::nullopt;
-                    }
-
-                    LoadResult dependencyResult = LoadModuleInternal(
-                        dependencyName,
-                        *dependencyImage,
-                        0,
-                        false,
-                        loadingStack,
-                        transaction
-                    );
-
-                    if (!dependencyResult.success) {
-                        return std::nullopt;
-                    }
-                }
-
-                dependencies.push_back(dependencyName);
-            }
-
-            if (auto address = Resolve(
-                dependencyName,
-                symbol,
-                ordinal,
-                byOrdinal
-            )) {
-                return address;
-            }
-
-            if (!byOrdinal && !symbol.empty()) {
-                return ResolveImportThunk(symbol);
-            }
-
-            return std::nullopt;
-        };
-
-    LoadResult loaded = PELoader::Load(
-        emulator_,
-        image,
-        requestedBase,
-        resolver,
-        name
-    );
-
-    loadingStack.pop_back();
-
+    std::vector<MemoryPermission> permissions;
+    auto loaded = PELoader::MapImage(emulator_, image, requestedBase, name, true, permissions);
     if (!loaded.success) {
         return loaded;
     }
-
-    for (const std::string& dependencyName : dependencies) {
-        auto dependency = std::find_if(
-            modules_.begin(),
-            modules_.end(),
-            [&](const LoadedModule& module) {
-                return Normalize(module.name) ==
-                    Normalize(dependencyName);
-            }
-        );
-
-        if (dependency == modules_.end()) {
-            emulator_.GetMemory().Unmap(
-                loaded.imageBase,
-                ((static_cast<uint64_t>(loaded.imageSize) + 4095) / 4096) * 4096
-            );
-
-            return MakeFailure(
-                "Resolved dependency disappeared during module loading."
-            );
-        }
-
-        if (dependency->referenceCount == UINT32_MAX) {
-            emulator_.GetMemory().Unmap(
-                loaded.imageBase,
-                ((static_cast<uint64_t>(loaded.imageSize) + 4095) / 4096) * 4096
-            );
-
-            return MakeFailure("Module reference count overflow.");
-        }
+    if (depth != 0 && !loaded.isDll) {
+        emulator_.GetMemory().Release(loaded.imageBase);
+        return MakeFailure("Dependency is not a PE DLL.");
     }
 
-    LoadedModule module;
-    module.name = name;
-    module.base = loaded.imageBase;
-    module.entryPoint = loaded.entryPoint;
-    module.imageSize = loaded.imageSize;
-    module.mappedSize =
-        ((static_cast<uint64_t>(loaded.imageSize) + 4095) / 4096) * 4096;
-    module.referenceCount = rootModule ? 1u : 0u;
-    module.isDll = loaded.isDll;
-    module.loadOrder = nextLoadOrder_++;
-    module.exports = loaded.exports;
-    module.dependencies = dependencies;
-
-    modules_.push_back(std::move(module));
-
-    for (const std::string& dependencyName : dependencies) {
-        auto dependency = std::find_if(
-            modules_.begin(),
-            modules_.end(),
-            [&](const LoadedModule& item) {
-                return Normalize(item.name) ==
-                    Normalize(dependencyName);
-            }
-        );
-
-        if (dependency != modules_.end()) {
-            ++dependency->referenceCount;
-        }
+    // Publish exports before binding imports so a dependency can refer back to this image.
+    const size_t moduleIndex = modules_.size();
+    try {
+        LoadedModule module;
+        module.name = name;
+        module.base = loaded.imageBase;
+        module.entryPoint = loaded.entryPoint;
+        module.imageSize = loaded.imageSize;
+        module.stackReserve = loaded.stackReserve;
+        module.stackCommit = loaded.stackCommit;
+        module.mappedSize = permissions.size() * GuestMemory::PAGE_SIZE;
+        module.isDll = loaded.isDll;
+        module.tls = loaded.tls;
+        module.loadOrder = nextLoadOrder_++;
+        module.exports = loaded.exports;
+        module.runtimeFunctionRva = loaded.runtimeFunctionRva;
+        module.runtimeFunctions = loaded.runtimeFunctions;
+        modules_.push_back(std::move(module));
+    } catch (...) {
+        emulator_.GetMemory().Release(loaded.imageBase);
+        throw;
     }
 
-    transaction.push_back(name);
+    std::vector<std::string> dependencies;
+    std::string dependencyError;
+    const ModuleLookup lookupModule = [&](const std::string& dependency) -> const LoadedModule* {
+        const auto* module = FindLoaded(dependency);
+        if (!module) {
+            std::optional<std::vector<std::byte>> dependencyImage;
+            try {
+                if (provider_) {
+                    dependencyImage = provider_(dependency);
+                }
+            } catch (const std::exception& error) {
+                dependencyError = "Cannot read " + dependency + ": " + error.what();
+                return nullptr;
+            }
 
+            if (!dependencyImage || dependencyImage->empty()) {
+                dependencyError = "Guest DLL unavailable: " + dependency;
+                return nullptr;
+            }
+
+            const auto result = LoadModuleInternal(dependency, *dependencyImage, 0, depth + 1);
+            if (!result.success) {
+                dependencyError = dependency + ": " + result.error;
+                return nullptr;
+            }
+            module = FindLoaded(dependency);
+        }
+
+        if (dependency != name &&
+            std::find(dependencies.begin(), dependencies.end(), dependency) == dependencies.end()) {
+            dependencies.push_back(dependency);
+        }
+        return module;
+    };
+
+    const ThunkLookup lookupThunk = [this](std::string key) {
+        return ResolveImportThunk(std::move(key));
+    };
+    const ImportResolver resolver = [&](std::string_view library, std::string_view symbol,
+                                        uint16_t ordinal, bool byOrdinal) {
+        return ResolveInternal(library, symbol, ordinal, byOrdinal, lookupModule, lookupThunk);
+    };
+
+    if (auto error = PELoader::BindImports(emulator_, loaded, resolver, permissions); !error.empty()) {
+        if (!dependencyError.empty()) {
+            error += " (" + dependencyError + ")";
+        }
+        return MakeFailure(std::move(error));
+    }
+
+    modules_[moduleIndex].dependencies = std::move(dependencies);
     return loaded;
 }
 
-std::optional<uint64_t> ModuleManager::ResolveImportThunk(
-    std::string_view symbol
-) {
-    if (symbol.empty()) {
-        return std::nullopt;
+std::optional<uint64_t> ModuleManager::ResolveImportThunk(std::string key) {
+    if (const auto entry = importThunks_.find(key); entry != importThunks_.end()) {
+        return entry->second;
     }
 
-    const std::string key = Normalize(symbol);
+    const size_t count = thunkOrder_.size();
+    const size_t slot = count % ThunksPerPage;
+    if (slot == 0) {
+        auto& memory = emulator_.GetMemory();
+        const auto page = memory.Allocate(
+            GuestMemory::PAGE_SIZE, GuestMemory::PAGE_SIZE, ThunkStart, ThunkEnd
+        );
+        if (!page) {
+            return std::nullopt;
+        }
 
-    const auto existing = importThunks_.find(key);
-    if (existing != importThunks_.end()) {
-        return existing->second;
+        std::array<std::byte, GuestMemory::PAGE_SIZE> code;
+        code.fill(std::byte{0xCC});
+        if (!memory.Commit(*page, GuestMemory::PAGE_SIZE,
+                           MemoryPermission::Read | MemoryPermission::Write) ||
+            !memory.Write(*page, code) ||
+            !memory.Protect(*page, GuestMemory::PAGE_SIZE,
+                            MemoryPermission::Read | MemoryPermission::Execute)) {
+            memory.Release(*page);
+            return std::nullopt;
+        }
+
+        try {
+            thunkPages_.push_back(*page);
+        } catch (...) {
+            memory.Release(*page);
+            throw;
+        }
     }
 
-    constexpr uint64_t ThunkLimit = 0x7F000000ull;
-    constexpr uint64_t ThunkStride = 16;
-
-    if (nextImportThunk_ > ThunkLimit - ThunkStride) {
-        return std::nullopt;
+    const uint64_t address = thunkPages_.back() + slot * ThunkStride;
+    try {
+        thunkOrder_.push_back(key);
+        importThunks_.emplace(key, address);
+        if (emulator_.RegisterNamedImport(address, std::move(key))) {
+            return address;
+        }
+    } catch (...) {
+        RollbackThunks(count);
+        throw;
     }
 
-    const uint64_t address = nextImportThunk_;
-
-    if (!emulator_.RegisterNamedImport(address, std::string(symbol))) {
-        return std::nullopt;
-    }
-
-    nextImportThunk_ += ThunkStride;
-    importThunks_.emplace(key, address);
-
-    return address;
+    RollbackThunks(count);
+    return std::nullopt;
 }
+
 std::optional<uint64_t> ModuleManager::Resolve(
-    std::string_view library,
-    std::string_view symbol,
-    uint16_t ordinal,
-    bool byOrdinal
+    std::string_view library, std::string_view symbol, uint16_t ordinal, bool byOrdinal
+) {
+    return ResolveInternal(library, symbol, ordinal, byOrdinal,
+        [this](const std::string& name) { return FindLoaded(name); },
+        [this](std::string key) { return ResolveImportThunk(std::move(key)); });
+}
+
+std::optional<uint64_t> ModuleManager::Resolve(
+    std::string_view library, std::string_view symbol, uint16_t ordinal, bool byOrdinal
 ) const {
-    return ResolveInternal(
-        library,
-        symbol,
-        ordinal,
-        byOrdinal,
-        0
-    );
+    return ResolveInternal(library, symbol, ordinal, byOrdinal,
+        [this](const std::string& name) { return FindLoaded(name); },
+        [this](std::string key) -> std::optional<uint64_t> {
+            const auto entry = importThunks_.find(key);
+            return entry == importThunks_.end() ? std::nullopt : std::optional(entry->second);
+        });
 }
 
 std::optional<uint64_t> ModuleManager::ResolveInternal(
@@ -379,213 +387,170 @@ std::optional<uint64_t> ModuleManager::ResolveInternal(
     std::string_view symbol,
     uint16_t ordinal,
     bool byOrdinal,
+    const ModuleLookup& lookupModule,
+    const ThunkLookup& lookupThunk,
     unsigned depth
 ) const {
-    if (depth >= 16) {
+    if (depth >= 16 || (!byOrdinal && (symbol.empty() ||
+        symbol.find('\0') != std::string_view::npos))) {
         return std::nullopt;
     }
 
-    const LoadedModule* module = Find(Basename(library));
+    const auto name = ResolveLibrary(library);
+    if (name.empty()) {
+        return std::nullopt;
+    }
 
+    auto key = ImportKey(name, symbol, ordinal, byOrdinal);
+    if (emulator_.HasImportApi(key)) {
+        return lookupThunk(std::move(key));
+    }
+
+    const auto* module = lookupModule(name);
     if (!module) {
         return std::nullopt;
     }
 
-    for (const ExportSymbol& item : module->exports) {
-        const bool match = byOrdinal
-            ? item.ordinal == ordinal
-            : !item.name.empty() && item.name == symbol;
-
-        if (!match) {
-            continue;
-        }
-
-        if (!item.IsForwarder()) {
-            if (item.rva >= module->imageSize ||
-                module->base > UINT64_MAX - item.rva) {
-                return std::nullopt;
-            }
-
-            return module->base + item.rva;
-        }
-
-        const size_t separator = item.forwarder.find('.');
-
-        if (separator == std::string::npos ||
-            separator == 0 ||
-            separator + 1 >= item.forwarder.size()) {
+    const auto entry = std::find_if(module->exports.begin(), module->exports.end(),
+        [&](const ExportSymbol& item) {
+            return byOrdinal ? item.ordinal == ordinal : item.name == symbol;
+        });
+    if (entry == module->exports.end()) {
+        return std::nullopt;
+    }
+    if (!entry->IsForwarder()) {
+        if (entry->rva >= module->imageSize) {
             return std::nullopt;
         }
-
-        const std::string nextLibrary =
-            item.forwarder.substr(0, separator);
-
-        const std::string nextSymbol =
-            item.forwarder.substr(separator + 1);
-
-        if (nextSymbol.size() > 1 && nextSymbol[0] == '#') {
-            try {
-                size_t parsedLength = 0;
-
-                const unsigned long parsed = std::stoul(
-                    nextSymbol.substr(1),
-                    &parsedLength,
-                    10
-                );
-
-                if (parsedLength != nextSymbol.size() - 1 ||
-                    parsed > UINT16_MAX) {
-                    return std::nullopt;
-                }
-
-                return ResolveInternal(
-                    nextLibrary,
-                    {},
-                    static_cast<uint16_t>(parsed),
-                    true,
-                    depth + 1
-                );
-            }
-            catch (...) {
-                return std::nullopt;
-            }
-        }
-
-        return ResolveInternal(
-            nextLibrary,
-            nextSymbol,
-            0,
-            false,
-            depth + 1
-        );
+        return module->base + entry->rva;
     }
 
-    return std::nullopt;
-}
+    // Copy the forwarder, since following it can add modules and invalidate the export storage.
+    const auto forwarder = entry->forwarder;
+    const auto extension = LowerAscii(forwarder).find(".dll.");
+    const auto separator = extension == std::string::npos
+        ? forwarder.find('.') : extension + 4;
+    if (separator == std::string::npos || separator == 0 || separator + 1 == forwarder.size()) {
+        return std::nullopt;
+    }
 
-const LoadedModule* ModuleManager::Find(
-    std::string_view name
-) const {
-    const std::string normalized = Normalize(Basename(name));
-
-    const auto iterator = std::find_if(
-        modules_.begin(),
-        modules_.end(),
-        [&](const LoadedModule& module) {
-            return Normalize(module.name) == normalized;
+    const std::string_view nextLibrary(forwarder.data(), separator);
+    const std::string_view nextSymbol(forwarder.data() + separator + 1, forwarder.size() - separator - 1);
+    if (nextSymbol.starts_with('#')) {
+        uint16_t nextOrdinal = 0;
+        const auto [end, error] = std::from_chars(
+            nextSymbol.data() + 1, nextSymbol.data() + nextSymbol.size(), nextOrdinal
+        );
+        if (error != std::errc{} || end != nextSymbol.data() + nextSymbol.size()) {
+            return std::nullopt;
         }
-    );
+        return ResolveInternal(nextLibrary, {}, nextOrdinal, true, lookupModule, lookupThunk, depth + 1);
+    }
 
-    return iterator == modules_.end() ? nullptr : &*iterator;
+    return ResolveInternal(nextLibrary, nextSymbol, 0, false, lookupModule, lookupThunk, depth + 1);
 }
 
-const std::vector<LoadedModule>&
-ModuleManager::GetModules() const noexcept {
+const LoadedModule* ModuleManager::Find(std::string_view name) const {
+    return FindLoaded(NormalizeModule(Basename(name)));
+}
+
+const LoadedModule* ModuleManager::FindByBase(uint64_t base) const {
+    const auto entry = std::find_if(modules_.begin(), modules_.end(),
+        [&](const LoadedModule& module) { return module.base == base; });
+    return entry == modules_.end() ? nullptr : &*entry;
+}
+
+const LoadedModule* ModuleManager::FindImage(uint64_t address) const {
+    const auto entry = std::find_if(modules_.begin(), modules_.end(), [&](const LoadedModule& module) {
+        return address >= module.base && address - module.base < module.imageSize;
+    });
+    return entry == modules_.end() ? nullptr : &*entry;
+}
+
+LoadedModule* ModuleManager::FindLoaded(const std::string& name) {
+    return const_cast<LoadedModule*>(std::as_const(*this).FindLoaded(name));
+}
+
+const LoadedModule* ModuleManager::FindLoaded(const std::string& name) const {
+    const auto entry = std::find_if(modules_.begin(), modules_.end(),
+        [&](const LoadedModule& module) { return module.name == name; });
+    return entry == modules_.end() ? nullptr : &*entry;
+}
+
+const std::vector<LoadedModule>& ModuleManager::GetModules() const noexcept {
     return modules_;
 }
 
-bool ModuleManager::DestroyModule(std::string_view name) {
-    const std::string normalized = Normalize(Basename(name));
-
-    const auto iterator = std::find_if(
-        modules_.begin(),
-        modules_.end(),
-        [&](const LoadedModule& module) {
-            return Normalize(module.name) == normalized;
-        }
-    );
-
-    if (iterator == modules_.end()) {
-        return false;
-    }
-
-    const uint64_t base = iterator->base;
-    const uint64_t mappedSize = iterator->mappedSize;
-    const std::vector<std::string> dependencies = iterator->dependencies;
-
-    if (!emulator_.GetMemory().Unmap(base, mappedSize)) {
-        return false;
-    }
-
-    modules_.erase(iterator);
-
-    for (const std::string& dependency : dependencies) {
-        ReleaseDependency(dependency);
-    }
-
-    return true;
-}
-
-bool ModuleManager::ReleaseDependency(std::string_view name) {
-    const std::string normalized = Normalize(Basename(name));
-
-    auto iterator = std::find_if(
-        modules_.begin(),
-        modules_.end(),
-        [&](const LoadedModule& module) {
-            return Normalize(module.name) == normalized;
-        }
-    );
-
-    if (iterator == modules_.end()) {
-        return false;
-    }
-
-    if (iterator->referenceCount == 0) {
-        return false;
-    }
-
-    --iterator->referenceCount;
-
-    if (iterator->referenceCount == 0) {
-        return DestroyModule(name);
-    }
-
-    return true;
-}
-
 bool ModuleManager::UnloadModule(std::string_view name) {
-    const std::string normalized = Normalize(Basename(name));
-
-    auto iterator = std::find_if(
-        modules_.begin(),
-        modules_.end(),
-        [&](const LoadedModule& module) {
-            return Normalize(module.name) == normalized;
-        }
-    );
-
-    if (iterator == modules_.end() ||
-        iterator->referenceCount == 0) {
+    auto* module = FindLoaded(NormalizeModule(Basename(name)));
+    if (!module || module->referenceCount == 0) {
         return false;
     }
-
-    if (iterator->referenceCount > 1) {
-        --iterator->referenceCount;
+    if (module->referenceCount > 1) {
+        --module->referenceCount;
         return true;
     }
 
-    return DestroyModule(name);
+    // A cycle remains alive only while it is reachable from an explicit load.
+    std::vector<const LoadedModule*> pending;
+    std::unordered_set<std::string> reachable;
+    for (const auto& candidate : modules_) {
+        if (&candidate != module && candidate.referenceCount != 0) {
+            pending.push_back(&candidate);
+        }
+    }
+
+    while (!pending.empty()) {
+        const auto* needed = pending.back();
+        pending.pop_back();
+        if (!reachable.insert(needed->name).second) {
+            continue;
+        }
+        for (const auto& dependency : needed->dependencies) {
+            if (const auto* child = FindLoaded(dependency)) {
+                pending.push_back(child);
+            }
+        }
+    }
+
+    --module->referenceCount;
+    std::erase_if(modules_, [&](const LoadedModule& candidate) {
+        if (reachable.contains(candidate.name)) {
+            return false;
+        }
+        emulator_.GetMemory().Release(candidate.base);
+        return true;
+    });
+    return true;
+}
+
+void ModuleManager::RollbackModules(size_t count) {
+    while (modules_.size() > count) {
+        emulator_.GetMemory().Release(modules_.back().base);
+        modules_.pop_back();
+    }
+}
+
+void ModuleManager::RollbackThunks(size_t count) {
+    while (thunkOrder_.size() > count) {
+        if (const auto entry = importThunks_.find(thunkOrder_.back()); entry != importThunks_.end()) {
+            emulator_.UnregisterImportHandler(entry->second);
+            importThunks_.erase(entry);
+        }
+        thunkOrder_.pop_back();
+    }
+
+    const size_t pageCount = (count + ThunksPerPage - 1) / ThunksPerPage;
+    while (thunkPages_.size() > pageCount) {
+        emulator_.GetMemory().Release(thunkPages_.back());
+        thunkPages_.pop_back();
+    }
 }
 
 void ModuleManager::Reset() {
-    std::sort(
-        modules_.begin(),
-        modules_.end(),
-        [](const LoadedModule& a, const LoadedModule& b) {
-            return a.loadOrder > b.loadOrder;
-        }
-    );
-
-    for (const LoadedModule& module : modules_) {
-        emulator_.GetMemory().Unmap(
-            module.base,
-            module.mappedSize
-        );
-    }
-
-    modules_.clear();
+    RollbackModules(0);
+    RollbackThunks(0);
     nextLoadOrder_ = 1;
 }
 
-}
+} // namespace xse::loader

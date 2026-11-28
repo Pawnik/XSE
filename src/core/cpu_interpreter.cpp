@@ -75,7 +75,7 @@ CPUInterpreter::CPUInterpreter(
     if (uc_hook_add(
         engine_,
         &memoryInvalidHook_,
-        UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED,
+        UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED | UC_HOOK_MEM_FETCH_UNMAPPED,
         reinterpret_cast<void*>(MemoryInvalidHook),
         this,
         1,
@@ -235,7 +235,7 @@ bool CPUInterpreter::SyncMemoryToEngine() {
                 mappedPages_.push_back(mapped.address);
                 pageVersions_.emplace(mapped.address, mapped.version);
                 pagePermissions_[mapped.address] = mapped.permissions;
-                dirtyPages_.erase(mapped.address);
+                
             }
             index = end - 1;
             continue;
@@ -400,6 +400,22 @@ void CPUInterpreter::CodeHook(
     auto* self = static_cast<CPUInterpreter*>(userData);
     ++self->instructionsExecuted_;
 
+    if (!self->dirtyPages_.empty() && !self->SyncMemoryFromEngine()) {
+        self->hookStopReason_ = StepResult::MemoryFault;
+        self->stopAddress_ = address;
+        self->stopSize_ = size;
+        uc_emu_stop(engine);
+        return;
+    }
+
+    if (!self->dirtyPages_.empty() && !self->SyncMemoryFromEngine()) {
+        self->hookStopReason_ = StepResult::MemoryFault;
+        self->stopAddress_ = address;
+        self->stopSize_ = size;
+        uc_emu_stop(engine);
+        return;
+    }
+
     const auto handler = self->importHandlers_.find(address);
 
     if (handler != self->importHandlers_.end()) {
@@ -521,9 +537,7 @@ void CPUInterpreter::MemoryWriteHook(
         self->hookStopReason_ = StepResult::MemoryFault;
         uc_emu_stop(self->engine_);
     }
-}StepResult CPUInterpreter::ConvertError(uc_err error) {
-
-bool CPUInterpreter::MemoryInvalidHook(
+}bool CPUInterpreter::MemoryInvalidHook(
     uc_engine*,
     uc_mem_type,
     uint64_t address,
@@ -536,10 +550,33 @@ bool CPUInterpreter::MemoryInvalidHook(
     }
 
     auto* self = static_cast<CPUInterpreter*>(userData);
-    return self->memory_.CommitDemandPage(address) &&
-           self->SyncMemoryToEngine();
-}
+    constexpr uint64_t pageSize = 0x1000;
 
+    const uint64_t accessSize = static_cast<uint64_t>(size);
+    if (accessSize - 1 > UINT64_MAX - address) {
+        return false;
+    }
+
+    const uint64_t lastAddress = address + accessSize - 1;
+    const uint64_t firstPage = address & ~(pageSize - 1);
+    const uint64_t lastPage = lastAddress & ~(pageSize - 1);
+
+    for (uint64_t page = firstPage;; page += pageSize) {
+        if (!self->memory_.CommitDemandPage(page)) {
+            return false;
+        }
+
+        if (page == lastPage) {
+            break;
+        }
+
+        if (page > UINT64_MAX - pageSize) {
+            return false;
+        }
+    }
+
+    return self->SyncMemoryToEngine();
+}
 StepResult CPUInterpreter::ConvertError(uc_err error) {
     switch (error) {
     case UC_ERR_OK:

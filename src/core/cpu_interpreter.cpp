@@ -32,6 +32,17 @@ constexpr std::array<int, 16> GUEST_REGISTERS = {
     UC_X86_REG_R15
 };
 
+struct GuestWriteRecord {
+    uint64_t rip = 0;
+    uint64_t address = 0;
+    int64_t value = 0;
+    int size = 0;
+};
+
+constexpr size_t GuestWriteCapacity = 8192;
+std::array<GuestWriteRecord, GuestWriteCapacity> guestWrites{};
+uint64_t guestWriteNext = 0;
+
 }
 
 CPUInterpreter::CPUInterpreter(
@@ -560,11 +571,11 @@ void CPUInterpreter::CodeHook(
 
 
 void CPUInterpreter::MemoryWriteHook(
-    uc_engine*,
+    uc_engine* engine,
     uc_mem_type,
     uint64_t address,
     int size,
-    int64_t,
+    int64_t value,
     void* userData
 ) {
     if (size <= 0 || !userData) {
@@ -572,6 +583,11 @@ void CPUInterpreter::MemoryWriteHook(
     }
 
     auto* self = static_cast<CPUInterpreter*>(userData);
+    uint64_t writeRip = 0;
+    uc_reg_read(engine, UC_X86_REG_RIP, &writeRip);
+    guestWrites[guestWriteNext % GuestWriteCapacity] =
+        GuestWriteRecord{writeRip, address, value, size};
+    ++guestWriteNext;
     constexpr uint64_t pageSize = memory::GuestMemory::PAGE_SIZE;
 
     if (address > UINT64_MAX - static_cast<uint64_t>(size - 1)) {
@@ -858,6 +874,51 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
                 }
             }
             std::cerr << "=== END LAST GUEST INSTRUCTIONS ===\n";
+
+            uint64_t faultRdi = 0;
+            if (uc_reg_read(engine_, UC_X86_REG_RDI, &faultRdi) == UC_ERR_OK &&
+                faultRdi <= UINT64_MAX - 0x88) {
+                const uint64_t watched = faultRdi + 0x70;
+                const uint64_t available =
+                    std::min<uint64_t>(guestWriteNext, GuestWriteCapacity);
+                const uint64_t first = guestWriteNext - available;
+                bool found = false;
+
+                std::cerr << "\n=== OBJECT FIELD WRITE HISTORY ===\n"
+                          << "Object=0x" << std::hex << faultRdi
+                          << " Field=0x" << watched << '\n';
+
+                for (uint64_t i = first; i < guestWriteNext; ++i) {
+                    const auto& w = guestWrites[i % GuestWriteCapacity];
+                    if (w.size <= 0 ||
+                        w.address > UINT64_MAX - static_cast<uint64_t>(w.size)) {
+                        continue;
+                    }
+                    const uint64_t end = w.address + static_cast<uint64_t>(w.size);
+                    if (w.address < watched + 8 && end > watched) {
+                        found = true;
+                        std::cerr << "RIP=0x" << std::hex << w.rip
+                                  << " ADDR=0x" << w.address
+                                  << " SIZE=" << std::dec << w.size
+                                  << " VALUE=0x" << std::hex
+                                  << static_cast<uint64_t>(w.value) << '\n';
+                    }
+                }
+
+                if (!found) {
+                    std::cerr << "No writes to watched field in history.\n";
+                }
+
+                std::array<uint64_t, 4> fields{};
+                if (uc_mem_read(engine_, faultRdi + 0x68,
+                                fields.data(), sizeof(fields)) == UC_ERR_OK) {
+                    std::cerr << "Object +68=0x" << std::hex << fields[0]
+                              << " +70=0x" << fields[1]
+                              << " +78=0x" << fields[2]
+                              << " +80=0x" << fields[3] << '\n';
+                }
+                std::cerr << "=== END OBJECT FIELD WRITE HISTORY ===\n";
+            }
             std::cerr << "=== END UNICORN FAULT ===\n" << std::flush;
             result.reason = ConvertError(executionResult);
             result.instructionsExecuted = instructionsExecuted_;

@@ -940,6 +940,24 @@ LoadResult PELoader::MapImage(
         addPermissions(section.virtualAddress, extent, value);
     }
 
+    // TLS AddressOfIndex may reside in an image gap outside every
+    // section's declared virtual extent. The Windows loader still
+    // initializes and accesses this DWORD at runtime.
+    if (result.tls && result.tls->addressOfIndex != 0) {
+        const uint64_t tlsIndexVa = result.tls->addressOfIndex;
+        if (tlsIndexVa < base ||
+            tlsIndexVa - base > mappedSize ||
+            sizeof(uint32_t) > mappedSize - (tlsIndexVa - base)) {
+            return Fail("TLS index address is outside the mapped image.");
+        }
+
+        addPermissions(
+            tlsIndexVa - base,
+            sizeof(uint32_t),
+            memory::MemoryPermission::Read |
+            memory::MemoryPermission::Write
+        );
+    }
     if (!guestMemory.Commit(
         base,
         mappedSize,

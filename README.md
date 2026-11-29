@@ -1,67 +1,99 @@
-# XSE — Xbox Series X|S Emulator
+<div align="center">
 
-**XSE** is an experimental research project exploring execution of Xbox Series X|S game binaries in a Windows-hosted environment.
+# XSE
 
-> **Development status: Early experimental prototype.**
->
-> XSE can load an AMD64 PE32+ game executable and execute guest code, but it is not yet capable of running commercial Xbox games to a playable state.
+### Xbox Series X|S Emulator
 
-This README describes verified development milestones and separates implemented foundations from incomplete subsystems. No overall compatibility percentage is claimed: a meaningful percentage cannot be measured until representative games and subsystem test suites are available.
+**An experimental emulator research project focused on executing Xbox game binaries in a Windows-hosted environment.**
 
-## Current Status
+<br>
 
-| Area | Current status |
-|---|---|
-| AMD64 PE32+ loading | Implemented foundation; successfully loads the current test game executable |
-| Import discovery and dispatch | Implemented foundation; current target reports 587 imports |
-| Guest CPU execution | Executes substantial guest code through Unicorn |
-| AVX / AVX2 | Partial support; full instruction-set compatibility is not established |
-| Guest virtual memory | Implemented foundation; continued compatibility work required |
-| TLS and thread environment | Initial implementation; requires broader validation |
-| Kernel and Windows-compatible imports | Expanding incrementally |
-| Synchronization and Interlocked APIs | Initial compatibility implementations; not yet fully validated |
-| CRT and runtime environment | Initial implementation |
-| XVD / MSIXVC | Initial parsing and decryption foundations |
-| GPU virtual address management | Initial implementation |
-| Xbox GPU execution and D3D12 translation | Not implemented to a usable level |
-| Commercial game compatibility | Not demonstrated |
-| Playable Xbox game | Not yet achieved |
+[![Development](https://img.shields.io/badge/status-experimental-orange?style=for-the-badge)](https://github.com/Pawnik/XSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=for-the-badge&logo=windows)](https://github.com/Pawnik/XSE)
+[![Language](https://img.shields.io/badge/language-C%2B%2B20-00599C?style=for-the-badge&logo=cplusplus)](https://github.com/Pawnik/XSE)
+[![GitHub stars](https://img.shields.io/github/stars/Pawnik/XSE?style=for-the-badge)](https://github.com/Pawnik/XSE/stargazers)
 
-## Verified Milestones
+<br>
+
+[Overview](#-overview) · [Progress](#-development-progress) · [Architecture](#-implemented-foundations) · [Build](#-build) · [Roadmap](#-roadmap)
+
+</div>
+
+---
+
+## 🔎 Overview
+
+XSE is an independent research and development project exploring the execution of **Xbox Series X|S game binaries** on a Windows PC.
+
+The project is in an **early experimental stage**. It can load an AMD64 PE32+ game executable and execute guest code, but it cannot yet run a commercial Xbox game to a playable state.
+
+> [!WARNING]
+> **This is not yet a playable Xbox emulator.** CPU, kernel, storage, and graphics compatibility are incomplete. No retail Xbox Series X|S game has been demonstrated to run successfully.
+
+There is deliberately no overall completion percentage: a meaningful compatibility figure requires broader subsystem tests and repeatable results across representative games.
+
+## 📊 Development progress
+
+| Subsystem | Status |
+|:--|:--|
+| AMD64 PE32+ loader | 🟡 Working foundation |
+| Import discovery and dispatch | 🟡 Working foundation |
+| Guest CPU execution (Unicorn) | 🟡 Active development |
+| AVX / AVX2 | 🟠 Partial |
+| Guest virtual memory | 🟡 Implemented foundation |
+| TLS and thread environment | 🟠 Initial implementation |
+| Kernel and Windows-compatible APIs | 🟠 Expanding |
+| Synchronization / Interlocked APIs | 🟠 Initial implementation |
+| CRT and runtime environment | 🟠 Initial implementation |
+| XVD / MSIXVC | 🟠 Initial parsing foundations |
+| GPU virtual address management | 🟠 Initial implementation |
+| Xbox GPU execution / D3D12 translation | 🔴 Not ready |
+| Playable retail game | 🔴 Not achieved |
+
+**Legend:** 🟢 validated · 🟡 working foundation · 🟠 incomplete / under development · 🔴 not implemented or not achieved
+
+## 🚀 Verified milestones
 
 ### Executable loading
 
-The current development build has successfully loaded the target executable:
+The current development build successfully loads the target game executable and reports:
 
-- Architecture: AMD64
-- Image base: `0x140000000`
-- Entry point: `0x1456a1ec8`
-- Image size: `0x0B06D000`
-- Imports reported by the loader: 587
+<div align="center">
 
-These values describe one observed executable and are not a guarantee that arbitrary Xbox binaries will load.
+| Property | Value |
+|:--|:--|
+| Architecture | `AMD64` |
+| Image base | `0x140000000` |
+| Entry point | `0x1456a1ec8` |
+| Image size | `0x0B06D000` |
+| Imports discovered | **587** |
 
-### Guest code execution
+</div>
 
-A separate minimal AMD64 test executable has run under XSE. The test exercised arithmetic, memory access, arrays, conditional branches, and looping.
+These values describe one observed executable, not guaranteed compatibility with arbitrary Xbox binaries.
 
-The current game target has also executed approximately **187 million guest instructions** before encountering an unresolved guest memory fault. This is a useful execution milestone, not evidence of game compatibility or completion of 187 million distinct game operations.
+### Guest CPU execution
 
-### Diagnostics
+A separate minimal AMD64 test program has successfully run under XSE. It exercised arithmetic, memory access, arrays, conditional branches, and loops.
 
-The development build includes diagnostics used to investigate guest execution failures, including:
+The current game target has also executed approximately **187 million guest instructions** before reaching an unresolved memory fault. This is a useful execution milestone, but it does not mean the game is close to playable or that 187 million distinct game operations were completed.
+
+### Diagnostic tooling
+
+XSE has diagnostic support for:
 
 - PE loading and import tracing.
-- Guest instruction history around a fault.
+- Recent guest instruction history.
 - Guest register and stack snapshots.
 - Unicorn memory-fault reporting.
 - Targeted guest memory write history.
 
-These tools are used to identify compatibility bugs rather than silently bypassing invalid guest memory accesses.
+The goal is to find and fix compatibility problems rather than hide invalid memory accesses.
 
-## Implemented Foundations
+## 🧩 Implemented foundations
 
-### CPU and execution
+<details open>
+<summary><strong>CPU and execution engine</strong></summary>
 
 - AMD64 guest execution through Unicorn Engine.
 - Guest register and execution-state management.
@@ -69,9 +101,11 @@ These tools are used to identify compatibility bugs rather than silently bypassi
 - Initial VEX/AVX instruction support.
 - Execution limits and yield handling.
 
-Instruction coverage is incomplete. Correct execution of all instructions and CPU features required by retail Xbox games has not been established.
+Instruction coverage is incomplete. Full compatibility with the CPU features required by retail Xbox games has not been established.
+</details>
 
-### PE loader and memory
+<details>
+<summary><strong>PE loader and memory management</strong></summary>
 
 - AMD64 PE32+ parsing.
 - Image sections and guest image layout.
@@ -79,44 +113,57 @@ Instruction coverage is incomplete. Correct execution of all instructions and CP
 - Guest virtual memory allocation and protection operations.
 - Incremental synchronization between guest memory and the execution engine.
 - Initial TLS and per-thread environment support.
+</details>
 
-### Kernel and runtime
+<details>
+<summary><strong>Kernel and runtime</strong></summary>
 
 Work is ongoing on:
 
 - Kernel memory and process services.
 - Guest thread management.
-- Synchronization primitives.
-- Interlocked operations.
+- Synchronization primitives and Interlocked operations.
 - CRT and runtime compatibility.
 - Selected Windows-compatible imports.
 - Module and handle management.
 
 Some APIs are simplified compatibility implementations. Their behavior, ordering guarantees, concurrency semantics, and edge cases still need validation against the actual platform contracts.
+</details>
 
-### Xbox storage and graphics foundations
+<details>
+<summary><strong>Xbox storage and graphics foundations</strong></summary>
 
-Initial work exists for XVD container parsing, XVD AES-XTS decryption, MSIXVC manifest parsing, and GPU virtual address reservation.
+Initial work exists for:
+
+- XVD container parsing.
+- XVD AES-XTS decryption foundation.
+- MSIXVC manifest parsing.
+- GPU virtual address reservation.
 
 These are groundwork only. They do not provide complete package compatibility, Xbox GPU emulation, resource mapping, command processing, or Direct3D 12 translation.
+</details>
 
-## Current Investigation
+## 🐛 Current investigation
 
-The current game executable reaches guest execution but stops in a linked-list manipulation routine at:
+The current game executable reaches guest execution but stops in a linked-list manipulation routine:
 
 ```text
-RIP:          0x144dac783
-Instruction:  mov [rcx+0x10], r15
-RCX:          0x0
+RIP:           0x144dac783
+Instruction:   mov [rcx+0x10], r15
+RCX:           0x0
 Fault address: 0x10
-Fault:        UC_ERR_WRITE_UNMAPPED
+Fault:         UC_ERR_WRITE_UNMAPPED
 ```
 
 The trace shows that a list node's next-link field contains `0x146df5285`, an address inside the executable's `.data` section. The following iteration treats this value as a node pointer, reads a null link, and then attempts to write through a null pointer.
 
-The root cause has not yet been established. The next debugging task is to trace the writes that initialize or modify the affected node and determine whether the issue originates in guest logic, memory handling, synchronization, or an incorrectly implemented API. Mapping address zero or suppressing the fault would only hide the problem and is not considered a fix.
+**Root cause is not yet known.** The next step is to trace writes that initialize or modify the affected node and determine whether the issue comes from guest logic, memory handling, synchronization, or an incorrectly implemented API.
 
-## Build Requirements
+Mapping address zero or suppressing the fault would only hide the problem; that is not considered a fix.
+
+## 🛠️ Build
+
+### Requirements
 
 - Windows 10/11 x64
 - C++20-compatible compiler
@@ -127,7 +174,7 @@ The root cause has not yet been established. The next debugging task is to trace
 
 The current development environment uses MSYS2 UCRT64 and GCC.
 
-## Build
+### Compile from source
 
 ```powershell
 git clone https://github.com/Pawnik/XSE.git
@@ -141,48 +188,28 @@ ctest --test-dir build --output-on-failure
 
 The CMake dependency configuration may need adjustment if Unicorn Engine or the Windows SDK is installed in a non-standard location.
 
-## Run
-
-The executable loader and guest execution path are under active development. A diagnostic run against the current test target can be started with:
+### Run a diagnostic session
 
 ```powershell
 XSE.exe --trace-pe-int3 "path\\to\\game.exe" 300000000
 ```
 
-The instruction limit is a diagnostic safeguard, not a recommended compatibility setting. The supported command-line options may change during development.
+The instruction limit is a diagnostic safeguard, not a recommended compatibility setting. Command-line options may change during development.
 
-## Roadmap
+## 🗺️ Roadmap
 
-### 1. Execution correctness
-- Trace and fix the current linked-list corruption/fault.
-- Validate guest memory reads, writes, and protection behavior.
-- Expand CPU instruction and flag coverage.
-- Improve exception and thread behavior.
+| Priority | Goal |
+|:--:|:--|
+| **01** | Trace and fix the current linked-list corruption / memory fault |
+| **02** | Validate guest memory behavior and CPU instruction coverage |
+| **03** | Expand and verify Xbox / Windows kernel APIs |
+| **04** | Improve TLS, threading, synchronization, and CRT compatibility |
+| **05** | Expand XVD and MSIXVC compatibility |
+| **06** | Implement GPU resource mapping and synchronization |
+| **07** | Develop GPU command processing and Direct3D 12 translation |
+| **08** | Validate against more Xbox binaries and work toward the first rendered, interactive game |
 
-### 2. Kernel and runtime compatibility
-- Expand required Xbox and Windows-compatible imports.
-- Validate Interlocked and synchronization semantics.
-- Improve TLS, thread-local storage, and CRT behavior.
-- Improve module loading and process services.
-
-### 3. Storage and system integration
-- Expand XVD and MSIXVC compatibility.
-- Validate encrypted container handling against test vectors.
-- Improve package and dependency handling.
-
-### 4. Graphics
-- Complete GPU virtual address management.
-- Implement CPU/GPU resource mapping and synchronization.
-- Develop GPU command processing and Direct3D 12 translation.
-
-### 5. Compatibility validation
-- Expand automated tests and reproducible test cases.
-- Validate against additional Xbox binaries.
-- Work toward the first game reaching a rendered, interactive state.
-
-## Limitations
-
-XSE is not currently a general-purpose Xbox emulator.
+## ⚠️ Limitations
 
 - Loading a PE image does not mean the complete game environment is available.
 - Executing guest instructions does not establish full CPU compatibility.
@@ -190,10 +217,20 @@ XSE is not currently a general-purpose Xbox emulator.
 - GPU virtual address reservation is not GPU emulation.
 - No retail Xbox Series X|S game has been demonstrated to run to a playable state.
 
-## License
+## 📄 License and disclaimer
 
 See the repository's license file for licensing terms.
 
 XSE is an independent research and development project and is not affiliated with, endorsed by, or sponsored by Microsoft.
 
 Xbox, Xbox Series X|S, and Direct3D are trademarks of Microsoft Corporation.
+
+---
+
+<div align="center">
+
+**XSE — research today, compatibility one subsystem at a time.**
+
+<sub>Built with C++ · Unicorn Engine · CMake</sub>
+
+</div>

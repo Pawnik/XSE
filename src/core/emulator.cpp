@@ -93,6 +93,14 @@ void Emulator::RegisterImportStub(uint64_t address) {
     interpreter_.RegisterImportStub(address);
 }
 
+void Emulator::SetContinueBreakpoints(bool enabled) noexcept {
+    interpreter_.SetContinueBreakpoints(enabled);
+}
+
+uint64_t Emulator::ContinuedBreakpointCount() const noexcept {
+    return interpreter_.ContinuedBreakpointCount();
+}
+
 cpu::CPUState& Emulator::GetCPUState() {
     return cpuState_;
 }

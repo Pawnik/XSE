@@ -5,6 +5,8 @@
 #include "xse/import_dispatcher.hpp"
 
 
+#include <array>
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <unicorn/unicorn.h>
@@ -76,6 +78,17 @@ public:
     void RequestYield() noexcept;
 
 private:
+    struct TraceEntry {
+        uint64_t address = 0;
+        uint64_t rsp = 0;
+        uint32_t size = 0;
+        uint8_t opcode = 0;
+    };
+    static constexpr size_t TraceCapacity = 96;
+    std::array<TraceEntry, TraceCapacity> trace_{};
+    size_t traceNext_ = 0;
+    size_t traceCount_ = 0;
+
     kernel::ImportDispatcher importDispatcher_;
 
     static void CodeHook(

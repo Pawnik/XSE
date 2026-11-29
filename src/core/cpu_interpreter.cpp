@@ -140,6 +140,14 @@ void CPUInterpreter::RequestYield() noexcept {
     yieldRequested_ = true;
 }
 
+void CPUInterpreter::SetContinueBreakpoints(bool enabled) noexcept {
+    continueBreakpoints_ = enabled;
+}
+
+uint64_t CPUInterpreter::ContinuedBreakpointCount() const noexcept {
+    return continuedBreakpointCount_;
+}
+
 uint32_t CPUInterpreter::ConvertPermissions(
     memory::MemoryPermission permissions
 ) {
@@ -422,14 +430,6 @@ void CPUInterpreter::CodeHook(
         return;
     }
 
-    if (!self->dirtyPages_.empty() && !self->SyncMemoryFromEngine()) {
-        self->hookStopReason_ = StepResult::MemoryFault;
-        self->stopAddress_ = address;
-        self->stopSize_ = size;
-        uc_emu_stop(engine);
-        return;
-    }
-
     const auto handler = self->importHandlers_.find(address);
 
     if (handler != self->importHandlers_.end()) {
@@ -516,6 +516,20 @@ void CPUInterpreter::CodeHook(
         self->stopSize_ = size;
         uc_emu_stop(engine);
     } else if (opcode == 0xCC) {
+        if (self->continueBreakpoints_ &&
+            self->continuedBreakpointCount_ < MaximumContinuedBreakpoints) {
+            ++self->continuedBreakpointCount_;
+            const uint64_t resumeAddress = address + size;
+            if (uc_reg_write(engine, UC_X86_REG_RIP, &resumeAddress) != UC_ERR_OK) {
+                self->hookStopReason_ = StepResult::MemoryFault;
+                self->stopAddress_ = address;
+                self->stopSize_ = size;
+            } else {
+                self->instructionHandled_ = true;
+            }
+            uc_emu_stop(engine);
+            return;
+        }
         std::cerr << "\n=== GUEST BREAKPOINT INSTRUCTION TRACE ===\n"
                   << "Breakpoint: 0x" << std::hex << address
                   << "  instruction size: 0x" << size << '\n';
@@ -727,6 +741,7 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
     hookStopReason_ = StepResult::Executed;
     instructionHandled_ = false;
     yieldRequested_ = false;
+    continuedBreakpointCount_ = 0;
 
     while (instructionsExecuted_ < maximumInstructions) {
         const uint64_t remaining =

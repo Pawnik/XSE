@@ -87,6 +87,8 @@ public:
     uint64_t SetUnhandledExceptionFilter(uint64_t filter) noexcept;
     uint64_t GetUnhandledExceptionFilter() const noexcept;
     void RegisterImportStub(uint64_t address);
+    void SetContinueBreakpoints(bool enabled) noexcept;
+    uint64_t ContinuedBreakpointCount() const noexcept;
     void UnregisterImportHandler(uint64_t address) {
         interpreter_.UnregisterImportHandler(address);
     }

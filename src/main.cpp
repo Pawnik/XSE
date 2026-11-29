@@ -506,7 +506,7 @@ int InspectPE(const std::filesystem::path& path) {
 
 }
 
-int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool traceImports) {
+int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool traceImports, bool continueBreakpoints) {
     auto ReadFile = [](const std::filesystem::path& file)
         -> std::optional<std::vector<std::byte>> {
         std::ifstream input(file, std::ios::binary | std::ios::ate);
@@ -537,6 +537,7 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool tra
     }
 
     xse::Emulator emulator;
+    emulator.SetContinueBreakpoints(continueBreakpoints);
 
     const std::filesystem::path moduleDirectory =
         path.has_parent_path() ? path.parent_path()
@@ -660,6 +661,10 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool tra
               << std::dec << "\nStarting guest execution...\n" << std::flush;
 
     const auto result = emulator.Run(instructionLimit);
+    if (continueBreakpoints) {
+        std::cout << "Continued guest INT3 instructions: "
+                  << emulator.ContinuedBreakpointCount() << '\n';
+    }
     const uint64_t guestRax = cpu.ReadRegister(
         xse::cpu::GPR::RAX,
         xse::cpu::RegisterWidth::Qword
@@ -886,25 +891,31 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool tra
 }
 
 int main(int argc, char** argv) {
-    if (argc >= 3 && (std::string_view(argv[1]) == "--run-pe" ||
-                      std::string_view(argv[1]) == "--trace-pe")) {
-        uint64_t limit = 100000000ull;
+    if (argc >= 3) {
+        const std::string_view mode(argv[1]);
+        const bool runPe = mode == "--run-pe" || mode == "--trace-pe" ||
+                           mode == "--run-pe-int3" || mode == "--trace-pe-int3";
+        if (runPe) {
+            uint64_t limit = 100000000ull;
 
-        if (argc >= 4) {
-            try {
-                limit = std::stoull(argv[3]);
-            } catch (...) {
-                std::cerr << "Invalid instruction limit.\n";
+            if (argc >= 4) {
+                try {
+                    limit = std::stoull(argv[3]);
+                } catch (...) {
+                    std::cerr << "Invalid instruction limit.\n";
+                    return 1;
+                }
+            }
+
+            if (limit == 0) {
+                std::cerr << "Instruction limit must be positive.\n";
                 return 1;
             }
-        }
 
-        if (limit == 0) {
-            std::cerr << "Instruction limit must be positive.\n";
-            return 1;
+            const bool traceImports = mode == "--trace-pe" || mode == "--trace-pe-int3";
+            const bool continueBreakpoints = mode == "--run-pe-int3" || mode == "--trace-pe-int3";
+            return RunPE(std::filesystem::path(argv[2]), limit, traceImports, continueBreakpoints);
         }
-
-        return RunPE(std::filesystem::path(argv[2]), limit, std::string_view(argv[1]) == "--trace-pe");
     }
 
     if (argc == 3 && std::string(argv[1]) == "--inspect") {

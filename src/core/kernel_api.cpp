@@ -557,6 +557,70 @@ void RegisterKernelProcessImports(Emulator& emulator, KernelThreadManager& threa
 
                 return call.Return(1);
             });
+        modules.RegisterSystemImport(
+            library, "SetThreadGroupAffinity",
+            [&threads](GuestCallContext& call) {
+                constexpr uint32_t ErrorInvalidHandle = 6;
+                constexpr uint32_t ErrorInvalidParameter = 87;
+                constexpr uint32_t ErrorNoAccess = 998;
+                constexpr uint64_t CurrentThreadPseudoHandle = UINT64_MAX - 1;
+
+                struct GuestGroupAffinity {
+                    uint64_t mask = 0;
+                    uint16_t group = 0;
+                    uint16_t reserved[3]{};
+                };
+                static_assert(sizeof(GuestGroupAffinity) == 16);
+
+                const uint64_t handle = call.Argument(0);
+                const uint64_t inputAddress = call.Argument(1);
+                const uint64_t previousAddress = call.Argument(2);
+
+                GuestGroupAffinity requested{};
+                if (inputAddress == 0 ||
+                    !call.ReadArgument(1, &requested, sizeof(requested))) {
+                    threads.SetCurrentLastError(ErrorNoAccess);
+                    return call.Return(0);
+                }
+
+                if (requested.group != 0 || requested.mask == 0) {
+                    threads.SetCurrentLastError(ErrorInvalidParameter);
+                    return call.Return(0);
+                }
+
+                const ThreadId threadId =
+                    handle == CurrentThreadPseudoHandle
+                        ? threads.CurrentThread() : handle;
+
+                if (threadId == 0) {
+                    threads.SetCurrentLastError(ErrorInvalidHandle);
+                    return call.Return(0);
+                }
+
+                const auto current = threads.GetThread(threadId);
+                if (!current) {
+                    threads.SetCurrentLastError(ErrorInvalidHandle);
+                    return call.Return(0);
+                }
+
+                if (previousAddress != 0) {
+                    GuestGroupAffinity previous{};
+                    previous.mask = current->affinityMask
+                        ? current->affinityMask : 1;
+
+                    if (!call.WriteArgument(2, &previous, sizeof(previous))) {
+                        threads.SetCurrentLastError(ErrorNoAccess);
+                        return call.Return(0);
+                    }
+                }
+
+                if (!threads.SetAffinity(threadId, requested.mask)) {
+                    threads.SetCurrentLastError(ErrorInvalidParameter);
+                    return call.Return(0);
+                }
+
+                return call.Return(1);
+            });
         modules.RegisterSystemImport(library, "IsProcessorFeaturePresent", [](GuestCallContext& call) {
             static const auto features = DetectProcessorFeatures();
             const auto feature = static_cast<uint32_t>(call.Argument(0));

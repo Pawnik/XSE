@@ -479,6 +479,28 @@ int main() {
     CHECK(state.GetRIP() == BASE + 1);
 
     // --------------------------------------------------------
+    // Bounded INT3 continuation must resume at the next instruction.
+    // --------------------------------------------------------
+
+    const std::array<std::byte, 8> continuedBreakpointProgram{
+        std::byte{0xCC},                   // INT3
+        std::byte{0xB8},                   // MOV EAX, 42
+        std::byte{0x2A}, std::byte{0x00},
+        std::byte{0x00}, std::byte{0x00},
+        std::byte{0xF4},                   // HLT
+        std::byte{0x90}
+    };
+    CHECK(memory.Write(BASE, continuedBreakpointProgram));
+    state.Reset();
+    state.SetRIP(BASE);
+    cpu.SetContinueBreakpoints(true);
+    const auto continuedBreakpointResult = cpu.Run(10);
+    CHECK(continuedBreakpointResult.reason == StepResult::Halted);
+    CHECK(state.ReadRegister(GPR::RAX, RegisterWidth::Dword) == 42);
+    CHECK(cpu.ContinuedBreakpointCount() == 1);
+    cpu.SetContinueBreakpoints(false);
+
+    // --------------------------------------------------------
     // Instruction budget.
     // --------------------------------------------------------
 

@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 $Root = "C:\XSE\XSE"
-$Build = "C:\XSE\xse-build"
+$BuildDir = "C:\XSE\xse-build"
 $Game = "C:\GTA Poddelka\game_scarlett_master.exe"
 $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
 if (-not (Test-Path $Root)) { throw "XSE repository not found: $Root" }
@@ -48,13 +48,13 @@ try {
     $git = Invoke-Captured -Name "GIT_PULL" -FilePath "git.exe" -ArgumentLine "pull --ff-only origin main" -WorkingDirectory $Root -TimeoutSeconds 180
     if ($git -ne 0) { throw "Git pull failed. See $Report" }
 
-    $build = Invoke-Captured -Name "BUILD" -FilePath "cmake.exe" -ArgumentLine ('--build "' + $Build + '" --parallel 8') -WorkingDirectory $Root -TimeoutSeconds 900
-    if ($build -ne 0) { throw "Build failed. See $Report" }
+    $buildExit = Invoke-Captured -Name "BUILD" -FilePath "cmake.exe" -ArgumentLine ('--build "' + $BuildDir + '" --parallel 8') -WorkingDirectory $Root -TimeoutSeconds 900
+    if ($buildExit -ne 0) { throw "Build failed. See $Report" }
 
-    $tests = Invoke-Captured -Name "CTEST" -FilePath "ctest.exe" -ArgumentLine ('--test-dir "' + $Build + '" --output-on-failure') -WorkingDirectory $Root -TimeoutSeconds 300
+    $tests = Invoke-Captured -Name "CTEST" -FilePath "ctest.exe" -ArgumentLine ('--test-dir "' + $BuildDir + '" --output-on-failure') -WorkingDirectory $Root -TimeoutSeconds 300
     if ($tests -ne 0) { throw "Tests failed. See $Report" }
 
-    $exe = Join-Path $Build "XSE.exe"
+    $exe = Join-Path $BuildDir "XSE.exe"
     if (-not (Test-Path $exe)) { throw "Built XSE.exe not found: $exe" }
     $run = Invoke-Captured -Name "GAME_TRACE_INT3_CONTINUE" -FilePath $exe -ArgumentLine ('--trace-pe-int3 "' + $Game + '" 200000000') -WorkingDirectory $Root -TimeoutSeconds 1800
 

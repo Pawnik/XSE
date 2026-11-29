@@ -794,6 +794,20 @@ cpu::RunResult GuestThreadRuntime::Run(uint64_t instructionLimit) {
             continue;
         }
 
+        // INT3 at the callback return gate is a valid guest-call completion.
+        // Normally CPUInterpreter dispatches the named import before decoding
+        // the breakpoint. This fallback keeps callback returns correct if the
+        // import hook is not present in the interpreter's address table.
+        if (result.reason == StepResult::Breakpoint &&
+            returnTrap_ != 0 &&
+            state.GetRIP() == returnTrap_ + CallbackReturnOffset + 1) {
+            GuestCallContext call{state, emulator_.GetMemory()};
+            if (!CompleteCallback(call)) {
+                return {StepResult::UnsupportedImport, total};
+            }
+            continue;
+        }
+
         if ((id != entryThread_ || execution.explicitExit) && result.reason == StepResult::Halted &&
             state.GetRIP() == returnTrap_ + 1) {
             const auto code = state.ReadRegister(cpu::GPR::RAX, cpu::RegisterWidth::Dword);

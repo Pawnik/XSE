@@ -571,10 +571,12 @@ std::optional<GuestThreadRuntime::Clock::time_point> GuestThreadRuntime::Complet
         const auto status = execution.wait->target
             ? services_.WaitForObject(execution.wait->target, 0, id).status : STATUS_TIMEOUT;
         const auto deadline = execution.wait->deadline;
-        if (status != STATUS_TIMEOUT || (deadline && now >= *deadline)) {
+        const bool predicateReady = execution.wait->ready && execution.wait->ready();
+        if (status != STATUS_TIMEOUT || predicateReady || (deadline && now >= *deadline)) {
             execution.wait.reset();
-            execution.waitResult = status;
-            threads_.EndWait(id, status == STATUS_SUCCESS);
+            execution.waitResult = (predicateReady || status == STATUS_TIMEOUT)
+                ? STATUS_SUCCESS : status;
+            threads_.EndWait(id, true);
         } else if (deadline && (!nextDeadline || *deadline < *nextDeadline)) {
             nextDeadline = deadline;
         }
@@ -825,6 +827,7 @@ cpu::RunResult GuestThreadRuntime::Run(uint64_t instructionLimit) {
 }
 
 void GuestThreadRuntime::Reset() {
+    srwLocks_.clear();
     auto& memory = emulator_.GetMemory();
     for (const auto& [id, execution] : executions_) {
         if (execution.stack != 0) {

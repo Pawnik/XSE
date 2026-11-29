@@ -682,12 +682,189 @@ int main() {
         std::memcpy(&actual, output.data() + lane * 4, sizeof(actual));
         const auto expected = static_cast<uint32_t>(static_cast<uint16_t>(
             static_cast<int16_t>(
-                static_cast<int8_t>(std::to_integer<uint8_t>(conversionInput[lane])) * 4
+                static_cast<int8_t>(std::to_integer<uint8_t>(conversionInput[lane % 4])) * 4
             )
         ));
         CHECK(actual == expected);
     }
 
+    // F16C VCVTPS2PH: XMM6 -> four truncated binary16 values in XMM0.
+    const uint8_t vcvtps2phProgram[]{
+        0xC4, 0xE3, 0x79, 0x1D, 0xF0, 0x03,
+        0xF4
+    };
+
+    const std::array<float, 4> halfInput{
+        1.5f, -2.25f, 65504.0f, 0.3333f
+    };
+
+    CHECK(memory.Write(
+        BASE,
+        std::as_bytes(std::span(vcvtps2phProgram))
+    ));
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    CHECK(state.WriteVectorRegister(
+        6,
+        std::as_bytes(std::span(halfInput))
+    ));
+
+    const auto halfResult = cpu.Run(10);
+    CHECK(halfResult.reason == StepResult::Halted);
+
+    std::array<std::byte, 16> vectorOutput{};
+    CHECK(state.ReadVectorRegister(0, vectorOutput));
+
+    std::array<uint16_t, 8> halfValues{};
+    std::memcpy(halfValues.data(), vectorOutput.data(), vectorOutput.size());
+
+    CHECK(halfValues[0] == 0x3E00); // 1.5
+    CHECK(halfValues[1] == 0xC080); // -2.25
+    CHECK(halfValues[2] == 0x7BFF); // 65504
+    CHECK(halfValues[3] == 0x3555); // truncation of 0.3333
+
+    for (size_t i = 4; i < halfValues.size(); ++i)
+        CHECK(halfValues[i] == 0);
+    // AVX2 VINSERTI128: verify both immediate-selected halves.
+    const std::array<uint8_t, 32> insertBase{
+        0, 1, 2, 3, 4, 5, 6, 7,
+        8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23,
+        24, 25, 26, 27, 28, 29, 30, 31
+    };
+
+    const std::array<uint8_t, 16> insertSource{
+        0xA0, 0xA1, 0xA2, 0xA3,
+        0xA4, 0xA5, 0xA6, 0xA7,
+        0xA8, 0xA9, 0xAA, 0xAB,
+        0xAC, 0xAD, 0xAE, 0xAF
+    };
+
+    const uint8_t insertUpperProgram[]{
+        0xC4, 0xE3, 0x45, 0x38, 0xF6, 0x01,
+        0xF4
+    };
+
+    const uint8_t insertLowerProgram[]{
+        0xC4, 0xE3, 0x45, 0x38, 0xF6, 0x00,
+        0xF4
+    };
+
+    std::array<std::byte, 32> insertBaseBytes{};
+    std::array<std::byte, 16> insertSourceBytes{};
+
+    for (size_t i = 0; i < insertBase.size(); ++i)
+        insertBaseBytes[i] = static_cast<std::byte>(insertBase[i]);
+
+    for (size_t i = 0; i < insertSource.size(); ++i)
+        insertSourceBytes[i] = static_cast<std::byte>(insertSource[i]);
+
+    const auto runInsertTest = [&](const uint8_t* program,
+                                   size_t insertedHalf) {
+        CHECK(memory.Write(
+            BASE,
+            std::as_bytes(std::span(program, size_t{7}))
+        ));
+
+        state.Reset();
+        state.SetRIP(BASE);
+
+        CHECK(state.WriteVectorRegister(7, insertBaseBytes));
+        CHECK(state.WriteVectorRegister(6, insertSourceBytes));
+
+        const auto result = cpu.Run(10);
+        CHECK(result.reason == StepResult::Halted);
+
+        std::array<std::byte, 32> actual{};
+        CHECK(state.ReadVectorRegister(6, actual));
+
+        for (size_t i = 0; i < 32; ++i) {
+            const size_t sourceIndex =
+                i >= insertedHalf * 16 &&
+                i < (insertedHalf + 1) * 16
+                    ? i - insertedHalf * 16
+                    : i;
+
+            const uint8_t expected =
+                (i >= insertedHalf * 16 &&
+                 i < (insertedHalf + 1) * 16)
+                    ? insertSource[sourceIndex]
+                    : insertBase[i];
+
+            CHECK(actual[i] == static_cast<std::byte>(expected));
+        }
+    };
+
+    runInsertTest(insertUpperProgram, 1);
+    runInsertTest(insertLowerProgram, 0);
+
+    // AVX VINSERTF128: same lane insertion semantics as VINSERTI128.
+    const uint8_t insertFloatUpperProgram[]{
+        0xC4, 0xE3, 0x45, 0x18, 0xF6, 0x01,
+        0xF4
+    };
+
+    const uint8_t insertFloatLowerProgram[]{
+        0xC4, 0xE3, 0x45, 0x18, 0xF6, 0x00,
+        0xF4
+    };
+
+    runInsertTest(insertFloatUpperProgram, 1);
+    runInsertTest(insertFloatLowerProgram, 0);
+    // VPCMPEQQ packed 64-bit test.
+    const uint8_t pcmpeqqProgram[] = {
+        0xC4, 0xE2, 0x4D, 0x29, 0xF5,
+        0xF4
+    };
+
+    const std::array<uint64_t, 4> pcmpeqqLeft{
+        0x1122334455667788ULL,
+        0xAABBCCDDEEFF0011ULL,
+        0x123456789ABCDEF0ULL,
+        0xFFFFFFFFFFFFFFFFULL
+    };
+
+    const std::array<uint64_t, 4> pcmpeqqRight{
+        0x1122334455667788ULL,
+        0xAABBCCDDEEFF0010ULL,
+        0x123456789ABCDEF0ULL,
+        0x0000000000000000ULL
+    };
+
+    CHECK(memory.Write(
+        BASE,
+        std::as_bytes(std::span(pcmpeqqProgram))
+    ));
+
+    state.Reset();
+    state.SetRIP(BASE);
+
+    CHECK(state.WriteVectorRegister(
+        6, std::as_bytes(std::span(pcmpeqqLeft))
+    ));
+    CHECK(state.WriteVectorRegister(
+        5, std::as_bytes(std::span(pcmpeqqRight))
+    ));
+
+    const auto pcmpeqqResult = cpu.Run(10);
+    CHECK(pcmpeqqResult.reason == StepResult::Halted);
+
+    std::array<std::byte, 32> pcmpeqqOutput{};
+    CHECK(state.ReadVectorRegister(6, pcmpeqqOutput));
+
+    std::array<uint64_t, 4> pcmpeqqValues{};
+    std::memcpy(
+        pcmpeqqValues.data(),
+        pcmpeqqOutput.data(),
+        pcmpeqqOutput.size()
+    );
+
+    CHECK(pcmpeqqValues[0] == UINT64_MAX);
+    CHECK(pcmpeqqValues[1] == 0);
+    CHECK(pcmpeqqValues[2] == UINT64_MAX);
+    CHECK(pcmpeqqValues[3] == 0);
     std::cout << "All CPU Decoder v2 tests passed.\n";
     return 0;
 }

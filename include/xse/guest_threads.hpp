@@ -39,9 +39,15 @@ private:
         bool freeing = false;
     };
 
+    struct SRWLockState {
+        uint32_t readers = 0;
+        ThreadId writer = 0;
+    };
+
     struct WaitRequest {
         std::shared_ptr<KernelObject> target;
         std::optional<Clock::time_point> deadline;
+        std::function<bool()> ready;
     };
 
     struct CriticalSection {
@@ -77,6 +83,9 @@ private:
     void RegisterImports();
     void RegisterSynchronizationImports();
     bool CreateEvent(GuestCallContext& call, bool wide);
+    bool CreateMutex(GuestCallContext& call, bool wide);
+    bool OpenMutex(GuestCallContext& call, bool wide);
+    bool ReleaseMutex(GuestCallContext& call);
     bool CreateSemaphore(GuestCallContext& call, bool extended);
     bool ChangeEventState(GuestCallContext& call, bool set);
     void RegisterFlsImports();
@@ -99,6 +108,9 @@ private:
     bool EnterCriticalSection(GuestCallContext& call, bool tryOnly);
     bool LeaveCriticalSection(GuestCallContext& call);
     bool UpdateCriticalSection(uint64_t address, const CriticalSection& section);
+    bool AcquireSRWLock(GuestCallContext& call, bool exclusive, bool tryOnly);
+    bool ReleaseSRWLock(GuestCallContext& call, bool exclusive);
+    bool UpdateSRWLock(uint64_t address, const SRWLockState& state);
 
     bool PrepareReturnTrap();
     bool CompleteCallback(GuestCallContext& call);
@@ -116,6 +128,7 @@ private:
     GuestEnvironment environment_;
     std::unordered_map<ThreadId, Execution> executions_;
     std::unordered_map<uint64_t, CriticalSection> criticalSections_;
+    std::unordered_map<uint64_t, SRWLockState> srwLocks_;
     std::shared_ptr<MutantObject> localeLock_;
     std::array<std::optional<FlsSlot>, 128> flsSlots_;
     ThreadId entryThread_ = 0;

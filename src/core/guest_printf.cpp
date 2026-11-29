@@ -328,10 +328,22 @@ bool FormatSecure(GuestCallContext& call, GuestHeap& heap) {
 } // namespace
 
 void RegisterGuestFormattedOutput(Emulator& emulator, GuestHeap& heap) {
-    emulator.GetModuleManager().RegisterSystemImport(
-        "ucrtbase.dll", "__stdio_common_vsprintf_s",
-        [&heap](GuestCallContext& call) { return FormatSecure(call, heap); }
-    );
+    const auto registerFormatted = [&emulator, &heap](const char* library) {
+        const auto handler = [&heap](GuestCallContext& call) {
+            return FormatSecure(call, heap);
+        };
+
+        emulator.GetModuleManager().RegisterSystemImport(
+            library, "__stdio_common_vsprintf", handler
+        );
+
+        emulator.GetModuleManager().RegisterSystemImport(
+            library, "__stdio_common_vsprintf_s", handler
+        );
+    };
+
+    registerFormatted("ucrtbase.dll");
+    registerFormatted("api-ms-win-crt-stdio-l1-1-0.dll");
 }
 
 } // namespace xse::runtime

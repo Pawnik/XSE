@@ -1,4 +1,6 @@
 #include <cmath>
+#include <chrono>
+#include <random>
 #include <array>
 #include <cstring>
 #include <cerrno>
@@ -235,6 +237,44 @@ void RegisterGuestCRT(Emulator& emulator) {
         modules.RegisterApiSet(contract, "ucrtbase.dll");
     }
 
+    const auto time64 = [](GuestCallContext& call) {
+        const int64_t unixSeconds =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()
+            ).count();
+
+        const uint64_t destination = call.Argument(0);
+
+        if (destination != 0 &&
+            !WriteBytes(call, destination, &unixSeconds, sizeof(unixSeconds))) {
+            return call.ReturnStatus(-1);
+        }
+
+        return call.Return(static_cast<uint64_t>(unixSeconds));
+    };
+
+    Register(emulator, "_time64", time64);
+    Register(emulator, "time", time64);
+    Register(emulator, "rand_s", [](GuestCallContext& call) {
+        const uint64_t destination = call.Argument(0);
+
+        if (destination == 0) {
+            return call.ReturnStatus(EINVAL);
+        }
+
+        try {
+            std::random_device random;
+            const uint32_t value = random();
+
+            if (!WriteBytes(call, destination, &value, sizeof(value))) {
+                return call.ReturnStatus(EINVAL);
+            }
+
+            return call.Return(0);
+        } catch (...) {
+            return call.ReturnStatus(EIO);
+        }
+    });
     const auto abort = [&emulator](GuestCallContext&) {
         emulator.RequestProcessExit(3);
         return true;
@@ -522,6 +562,103 @@ void RegisterGuestCRT(Emulator& emulator) {
         return c.Return(dst);
     });
 
+    Register(emulator, "wcscat_s", [](GuestCallContext& c) {
+        constexpr uint32_t EINVAL_VALUE = 22;
+        constexpr uint32_t ERANGE_VALUE = 34;
+        constexpr uint64_t MaxWideChars = MaxString;
+
+        const uint64_t dst = c.Argument(0);
+        const uint64_t capacity = c.Argument(1);
+        const uint64_t src = c.Argument(2);
+
+        const auto clearDestination = [&]() {
+            const uint16_t zero = 0;
+            if (dst != 0) {
+                WriteBytes(c, dst, &zero, sizeof(zero));
+            }
+        };
+
+        if (!dst || !src || capacity == 0 || capacity > MaxWideChars ||
+            dst > UINT64_MAX - capacity * sizeof(uint16_t)) {
+            clearDestination();
+            return c.Return(EINVAL_VALUE);
+        }
+
+        std::vector<uint16_t> destination;
+        destination.reserve(static_cast<size_t>(capacity));
+
+        bool destinationTerminated = false;
+        for (uint64_t i = 0; i < capacity; ++i) {
+            uint16_t ch = 0;
+            if (!ReadBytes(c, dst + i * sizeof(uint16_t), &ch, sizeof(ch))) {
+                clearDestination();
+                return c.Return(EINVAL_VALUE);
+            }
+            if (ch == 0) {
+                destinationTerminated = true;
+                break;
+            }
+            destination.push_back(ch);
+        }
+
+        if (!destinationTerminated) {
+            clearDestination();
+            return c.Return(EINVAL_VALUE);
+        }
+
+        std::vector<uint16_t> source;
+        source.reserve(128);
+
+        bool sourceTerminated = false;
+        for (uint64_t i = 0; i < MaxWideChars; ++i) {
+            if (src > UINT64_MAX - i * sizeof(uint16_t)) {
+                clearDestination();
+                return c.Return(EINVAL_VALUE);
+            }
+
+            uint16_t ch = 0;
+            if (!ReadBytes(c, src + i * sizeof(uint16_t), &ch, sizeof(ch))) {
+                clearDestination();
+                return c.Return(EINVAL_VALUE);
+            }
+            if (ch == 0) {
+                sourceTerminated = true;
+                break;
+            }
+            source.push_back(ch);
+        }
+
+        if (!sourceTerminated) {
+            clearDestination();
+            return c.Return(EINVAL_VALUE);
+        }
+
+        const uint64_t destinationEnd =
+            dst + (destination.size() + 1) * sizeof(uint16_t);
+        const uint64_t sourceEnd =
+            src + (source.size() + 1) * sizeof(uint16_t);
+
+        if (src < destinationEnd && dst < sourceEnd) {
+            clearDestination();
+            return c.Return(EINVAL_VALUE);
+        }
+
+        if (destination.size() + source.size() + 1 > capacity) {
+            clearDestination();
+            return c.Return(ERANGE_VALUE);
+        }
+
+        destination.insert(destination.end(), source.begin(), source.end());
+        destination.push_back(0);
+
+        if (!WriteBytes(c, dst, destination.data(),
+                        destination.size() * sizeof(uint16_t))) {
+            clearDestination();
+            return c.Return(EINVAL_VALUE);
+        }
+
+        return c.Return(0);
+    });
     Register(emulator, "atoi", [](GuestCallContext& c) {
         std::string value;
         if (!ReadCString(c, c.Argument(0), value))
@@ -591,6 +728,29 @@ void RegisterGuestCRT(Emulator& emulator) {
     });
 
     RegisterUnaryMath<float>(emulator, "tanf", [](float x) { return std::tan(x); });
+    RegisterUnaryMath<float>(emulator, "exp2f", [](float x) { return std::exp2(x); });
+    RegisterUnaryMath<double>(emulator, "exp2", [](double x) { return std::exp2(x); });
+    RegisterUnaryMath<float>(emulator, "log2f", [](float x) { return std::log2(x); });
+    RegisterUnaryMath<double>(emulator, "log2", [](double x) { return std::log2(x); });
+    RegisterUnaryMath<float>(emulator, "log10f", [](float x) { return std::log10(x); });
+    RegisterUnaryMath<double>(emulator, "log10", [](double x) { return std::log10(x); });
+    RegisterUnaryMath<float>(emulator, "expm1f", [](float x) { return std::expm1(x); });
+    RegisterUnaryMath<double>(emulator, "expm1", [](double x) { return std::expm1(x); });
+    RegisterUnaryMath<float>(emulator, "log1pf", [](float x) { return std::log1p(x); });
+    RegisterUnaryMath<double>(emulator, "log1p", [](double x) { return std::log1p(x); });
+    RegisterUnaryMath<float>(emulator, "cbrtf", [](float x) { return std::cbrt(x); });
+    RegisterUnaryMath<double>(emulator, "cbrt", [](double x) { return std::cbrt(x); });
+
+    RegisterUnaryMath<float>(emulator, "asinf", [](float x) { return std::asin(x); });
+    RegisterUnaryMath<float>(emulator, "acosf", [](float x) { return std::acos(x); });
+    RegisterUnaryMath<float>(emulator, "sinhf", [](float x) { return std::sinh(x); });
+    RegisterUnaryMath<float>(emulator, "coshf", [](float x) { return std::cosh(x); });
+    RegisterUnaryMath<float>(emulator, "tanhf", [](float x) { return std::tanh(x); });
+
+    RegisterUnaryMath<float>(emulator, "roundf", [](float x) { return std::round(x); });
+    RegisterUnaryMath<float>(emulator, "truncf", [](float x) { return std::trunc(x); });
+    RegisterUnaryMath<float>(emulator, "nearbyintf", [](float x) { return std::nearbyint(x); });
+    RegisterUnaryMath<float>(emulator, "rintf", [](float x) { return std::rint(x); });
     RegisterUnaryMath<double>(emulator, "tan", [](double x) { return std::tan(x); });
     RegisterUnaryMath<float>(emulator, "sinf", [](float x) { return std::sin(x); });
     RegisterUnaryMath<float>(emulator, "cosf", [](float x) { return std::cos(x); });
@@ -607,4 +767,6 @@ void RegisterGuestCRT(Emulator& emulator) {
 }
 
 }
+
+
 

@@ -10,6 +10,9 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <system_error>
+#include <string>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <random>
@@ -200,7 +203,18 @@ void RegisterKernelPerformanceImports(Emulator& emulator) {
     modules.RegisterApiSet("api-ms-win-core-sysinfo-l1-2-0", "kernelbase.dll");
 
     for (const auto* library : {"kernel32.dll", "kernelbase.dll"}) {
-        const auto fileTime = [](GuestCallContext& call) {
+        modules.RegisterSystemImport(library, "GetTickCount64", [start](GuestCallContext& call) {
+            const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
+                Clock::now() - start
+            ).count();
+            return call.Return(static_cast<uint64_t>(milliseconds));
+        });
+        modules.RegisterSystemImport(library, "GetTickCount", [start](GuestCallContext& call) {
+            const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(
+                Clock::now() - start
+            ).count();
+            return call.Return(static_cast<uint32_t>(milliseconds));
+        });        const auto fileTime = [](GuestCallContext& call) {
             using FileTimeTicks = std::chrono::duration<int64_t, std::ratio<1, 10'000'000>>;
             constexpr auto EpochOffset = std::chrono::seconds(11'644'473'600LL);
             const auto unixTime = std::chrono::duration_cast<FileTimeTicks>(
@@ -312,16 +326,18 @@ void RegisterKernelProcessImports(Emulator& emulator, KernelThreadManager& threa
             return call.Return(1);
         };
     for (const auto* library : {"kernel32.dll", "kernelbase.dll"}) {
+        modules.RegisterSystemImport(library, "IsProcessorFeaturePresent", [](GuestCallContext& call) {
+            static const auto features = DetectProcessorFeatures();
+            const auto feature = static_cast<uint32_t>(call.Argument(0));
+            return call.Return(
+                feature < 64 && (features & (uint64_t{1} << feature)) != 0
+            );
+        });
         modules.RegisterSystemImport(
             library,
             "GetLogicalProcessorInformation",
             getLogicalProcessorInformation
         );
-        modules.RegisterSystemImport(library, "IsProcessorFeaturePresent", [](GuestCallContext& call) {
-            static const auto features = DetectProcessorFeatures();
-            const auto feature = static_cast<uint32_t>(call.Argument(0));
-            return call.Return(feature < 64 && (features & (uint64_t{1} << feature)) != 0);
-        });
         modules.RegisterSystemImport(library, "EncodePointer", [pointerCookie, pointerRotation](GuestCallContext& call) {
             return call.Return(std::rotl(call.Argument(0) ^ pointerCookie, pointerRotation));
         });
@@ -388,9 +404,10 @@ void RegisterInterlockedListImports(Emulator& emulator) {
         modules.RegisterSystemImport(library, "InitializeSListHead", [](GuestCallContext& call) {
             const SListHeader header;
             return (call.Argument(0) & 15) == 0 &&
-                call.WriteArgument(0, &header, sizeof(header)) && call.Return(0);
+                call.WriteArgument(0, &header, sizeof(header)) &&
+                call.Return(0);
         });
-        modules.RegisterSystemImport(library, "InterlockedPushEntrySList", [](GuestCallContext& call) {
+modules.RegisterSystemImport(library, "InterlockedPushEntrySList", [](GuestCallContext& call) {
             SListHeader header;
             const uint64_t entry = call.Argument(1);
             if (((call.Argument(0) | entry) & 15) != 0 ||
@@ -445,6 +462,105 @@ void RegisterKernelMemoryImports(
     KernelRuntime& runtime
 ) {
     KernelMemory& memory = runtime.Memory();
+
+    auto& modules = emulator.GetModuleManager();
+    modules.RegisterApiSet("api-ms-win-core-file-l1-1-0", "kernelbase.dll");
+    modules.RegisterApiSet("api-ms-win-core-file-l1-2-0", "kernelbase.dll");
+
+    const auto getFileAttributesW = [](GuestCallContext& call) {
+        constexpr uint32_t InvalidFileAttributes = 0xFFFFFFFFu;
+        constexpr uint64_t MaximumPath = 32768;
+
+        const uint64_t address = call.Argument(0);
+        if (!address) return call.Return(InvalidFileAttributes);
+
+        std::string utf8;
+        utf8.reserve(260);
+
+        for (uint64_t i = 0; i < MaximumPath; ++i) {
+            uint16_t ch = 0;
+            if (!call.memory.Read(
+                    address + i * sizeof(uint16_t),
+                    std::span<std::byte>(
+                        reinterpret_cast<std::byte*>(&ch), sizeof(ch)))) {
+                return call.Return(InvalidFileAttributes);
+            }
+
+            if (ch == 0) break;
+
+            uint32_t cp = ch;
+            if (ch >= 0xD800 && ch <= 0xDBFF) {
+                uint16_t low = 0;
+                if (!call.memory.Read(
+                        address + (i + 1) * sizeof(uint16_t),
+                        std::span<std::byte>(
+                            reinterpret_cast<std::byte*>(&low), sizeof(low))) ||
+                    low < 0xDC00 || low > 0xDFFF) {
+                    return call.Return(InvalidFileAttributes);
+                }
+                cp = 0x10000 + ((ch - 0xD800) << 10) + (low - 0xDC00);
+                ++i;
+            } else if (ch >= 0xDC00 && ch <= 0xDFFF) {
+                return call.Return(InvalidFileAttributes);
+            }
+
+            if (cp <= 0x7F) {
+                utf8.push_back(static_cast<char>(cp));
+            } else if (cp <= 0x7FF) {
+                utf8.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+                utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            } else if (cp <= 0xFFFF) {
+                utf8.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+                utf8.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            } else {
+                utf8.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+                utf8.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+                utf8.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+                utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+            }
+
+            if (i + 1 == MaximumPath)
+                return call.Return(InvalidFileAttributes);
+        }
+
+        if (utf8.empty())
+            return call.Return(InvalidFileAttributes);
+
+        try {
+            std::filesystem::path path = std::filesystem::u8path(utf8);
+            std::error_code ec;
+            const auto status = std::filesystem::status(path, ec);
+
+            if (ec || !std::filesystem::exists(status))
+                return call.Return(InvalidFileAttributes);
+
+            uint32_t attributes = 0;
+            if (std::filesystem::is_directory(status)) {
+                attributes |= 0x10; // FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                attributes |= 0x80; // FILE_ATTRIBUTE_NORMAL
+            }
+
+            const auto permissions = status.permissions();
+            constexpr auto writable =
+                std::filesystem::perms::owner_write |
+                std::filesystem::perms::group_write |
+                std::filesystem::perms::others_write;
+
+            if ((permissions & writable) == std::filesystem::perms::none)
+                attributes |= 0x1; // FILE_ATTRIBUTE_READONLY
+
+            return call.Return(attributes);
+        } catch (...) {
+            return call.Return(InvalidFileAttributes);
+        }
+    };
+
+    for (const auto* library : {"kernel32.dll", "kernelbase.dll"}) {
+        modules.RegisterSystemImport(library, "GetFileAttributesW", getFileAttributesW);
+    }
+
 
     emulator.GetModuleManager().RegisterSystemImport(
         "xmem.dll", "XMemIsToolsMemAvailable", [](GuestCallContext& call) {

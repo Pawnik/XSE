@@ -42,6 +42,7 @@
 #include "xse/module_manager.hpp"
 #include <algorithm>
 #include <array>
+#include <iomanip>
 #include <optional>
 #include <cstddef>
 #include <cstdint>
@@ -686,6 +687,75 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool tra
     }
     std::cout << std::dec << '\n' << std::flush;
 
+    {
+        auto& memory = emulator.GetMemory();
+        const uint64_t rsp = cpu.ReadRegister(
+            xse::cpu::GPR::RSP, xse::cpu::RegisterWidth::Qword);
+
+        const auto dump = [&](uint64_t address, size_t count, const char* label) {
+            std::array<std::byte, 256> bytes{};
+            if (count > bytes.size() ||
+                !memory.Read(address, std::span<std::byte>(bytes.data(), count))) {
+                std::cout << "\n" << label << ": unreadable at 0x"
+                          << std::hex << address << std::dec << '\n';
+                return;
+            }
+
+            std::cout << "\n" << label << " at 0x"
+                      << std::hex << address << ":\n";
+
+            for (size_t i = 0; i < count; ++i) {
+                if (i % 16 == 0) {
+                    std::cout << "\n  +" << std::setw(4) << i << ": ";
+                }
+                std::cout << std::setw(2) << std::setfill('0')
+                          << static_cast<unsigned>(
+                                 std::to_integer<unsigned char>(bytes[i])) << ' ';
+            }
+            std::cout << std::setfill(' ') << std::dec << '\n';
+
+            if (count >= 8) {
+                std::cout << "  QWORD values:\n";
+                for (size_t i = 0; i + 8 <= count; i += 8) {
+                    uint64_t value = 0;
+                    for (size_t b = 0; b < 8; ++b) {
+                        value |= uint64_t(std::to_integer<unsigned char>(
+                            bytes[i + b])) << (b * 8);
+                    }
+
+                    std::cout << "    [0x" << std::hex << address + i
+                              << "] = 0x" << value;
+
+                    if (const auto* module =
+                            emulator.GetModuleManager().FindImage(value)) {
+                        std::cout << " (" << module->name
+                                  << "+0x" << value - module->base << ')';
+                    }
+                    std::cout << '\n';
+                }
+            }
+            std::cout << std::dec;
+        };
+
+        std::cout << "\n=== BREAKPOINT FORENSICS ===\n";
+        std::cout << "RIP: 0x" << std::hex << rip
+                  << "\nRSP: 0x" << rsp << std::dec << '\n';
+
+        if (rsp >= 0x40) {
+            dump(rsp - 0x40, 0x80, "STACK (includes RSP-8)");
+        } else {
+            dump(rsp, 0x80, "STACK");
+        }
+
+        if (rip >= 0x20) {
+            dump(rip - 0x20, 0x60, "CODE AROUND RIP");
+        } else {
+            dump(rip, 0x60, "CODE AT RIP");
+        }
+
+        std::cout << "=== END BREAKPOINT FORENSICS ===\n" << std::flush;
+    }
+
     switch (result.reason) {
     case xse::cpu::StepResult::Halted:
         if (cpu.GetRIP() == ReturnTrap + 1) {
@@ -737,9 +807,77 @@ int RunPE(const std::filesystem::path& path, uint64_t instructionLimit, bool tra
         std::cerr << "Guest memory fault.\n";
         return 7;
 
-    case xse::cpu::StepResult::Breakpoint:
-        std::cout << "Guest breakpoint.\n";
-        return 0;
+    case xse::cpu::StepResult::Breakpoint: {
+        const uint64_t rip = cpu.GetRIP();
+        const uint64_t trapAddress = rip == 0 ? 0 : rip - 1;
+        const uint64_t rsp = cpu.ReadRegister(
+            xse::cpu::GPR::RSP,
+            xse::cpu::RegisterWidth::Qword
+        );
+
+        std::cerr << "\n=== GUEST BREAKPOINT / INT3 ===\n";
+        std::cerr << "INT3 address: 0x" << std::hex << trapAddress << '\n';
+        std::cerr << "Resume RIP:   0x" << rip << '\n';
+        std::cerr << "RSP:          0x" << rsp << '\n';
+
+        if (const auto* module =
+            emulator.GetModuleManager().FindImage(trapAddress)) {
+            std::cerr << "Module:       " << module->name
+                      << "+0x" << std::hex
+                      << trapAddress - module->base << '\n';
+        }
+
+        std::cerr << "\nStack return candidates:\n";
+        for (uint64_t i = 0; i < 8; ++i) {
+            uint64_t value = 0;
+            const uint64_t slot = rsp + i * sizeof(uint64_t);
+
+            if (!emulator.GetMemory().Read(
+                slot,
+                std::as_writable_bytes(std::span(&value, 1)))) {
+                break;
+            }
+
+            std::cerr << "  [RSP+" << std::dec << i * 8
+                      << "] = 0x" << std::hex << value;
+
+            if (const auto* caller =
+                emulator.GetModuleManager().FindImage(value)) {
+                std::cerr << " (" << caller->name
+                          << "+0x" << value - caller->base << ')';
+            }
+
+            std::cerr << '\n';
+        }
+
+        std::array<std::byte, 48> code{};
+        const uint64_t codeStart =
+            trapAddress >= 16 ? trapAddress - 16 : trapAddress;
+
+        if (emulator.GetMemory().Read(codeStart, code)) {
+            std::cerr << "\nCode bytes at 0x" << std::hex
+                      << codeStart << ":\n  ";
+
+            for (size_t i = 0; i < code.size(); ++i) {
+                if (i == 16) std::cerr << "\n  ";
+                if (i == 32) std::cerr << "\n  ";
+
+                std::cerr << std::uppercase << std::hex
+                          << std::setw(2) << std::setfill('0')
+                          << std::to_integer<unsigned>(code[i]) << ' ';
+            }
+            std::cerr << std::dec << '\n';
+        }
+
+        std::cerr << "\nRAX: 0x" << std::hex
+                  << cpu.ReadRegister(
+                      xse::cpu::GPR::RAX,
+                      xse::cpu::RegisterWidth::Qword
+                  ) << '\n';
+
+        std::cerr << "Guest execution stopped at INT3.\n";
+        return 11;
+    }
 
     default:
         std::cerr << "Unexpected execution stop.\n";

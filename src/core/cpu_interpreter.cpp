@@ -438,6 +438,50 @@ void CPUInterpreter::CodeHook(
     auto* self = static_cast<CPUInterpreter*>(userData);
     ++self->instructionsExecuted_;
 
+    // Focused forensic trace of the corrupted intrusive-list node.
+    if (address == 0x144dac76f ||
+        address == 0x144dac77b ||
+        address == 0x144dac783) {
+        static uint32_t forensicHits = 0;
+        if (forensicHits++ < 24) {
+            uint64_t rdi = 0, r14 = 0, r15 = 0, rcx = 0;
+            uc_reg_read(engine, UC_X86_REG_RDI, &rdi);
+            uc_reg_read(engine, UC_X86_REG_R14, &r14);
+            uc_reg_read(engine, UC_X86_REG_R15, &r15);
+            uc_reg_read(engine, UC_X86_REG_RCX, &rcx);
+
+            std::cerr << "\n=== LIST NODE TRACE ===\n"
+                      << "RIP=0x" << std::hex << address
+                      << " RDI=0x" << rdi
+                      << " R14=0x" << r14
+                      << " R15=0x" << r15
+                      << " RCX=0x" << rcx << '\n';
+
+            if (r14 != 0 && r14 <= UINT64_MAX - 0x18) {
+                uint64_t node[3]{};
+                if (uc_mem_read(engine, r14, node, sizeof(node)) == UC_ERR_OK) {
+                    std::cerr << "NODE[0]=0x" << node[0]
+                              << " NODE[8]=0x" << node[1]
+                              << " NODE[10]=0x" << node[2] << '\n';
+                } else {
+                    std::cerr << "NODE READ FAILED\n";
+                }
+            }
+
+            if (rdi != 0 && rdi <= UINT64_MAX - 0x88) {
+                uint64_t fields[4]{};
+                if (uc_mem_read(engine, rdi + 0x68,
+                                fields, sizeof(fields)) == UC_ERR_OK) {
+                    std::cerr << "OBJECT[68]=0x" << fields[0]
+                              << " OBJECT[70]=0x" << fields[1]
+                              << " OBJECT[78]=0x" << fields[2]
+                              << " OBJECT[80]=0x" << fields[3] << '\n';
+                }
+            }
+            std::cerr << "=== END LIST NODE TRACE ===\n";
+        }
+    }
+
     if (!self->dirtyPages_.empty() && !self->SyncMemoryFromEngine()) {
         self->hookStopReason_ = StepResult::MemoryFault;
         self->stopAddress_ = address;

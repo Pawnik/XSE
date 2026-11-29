@@ -562,6 +562,179 @@ void RegisterGuestCRT(Emulator& emulator) {
         return c.Return(dst);
     });
 
+    // UTF-16 wide-string CRT routines. Xbox guest wchar_t is 16-bit.
+    const auto readWide = [](GuestCallContext& c, uint64_t address,
+                             std::vector<uint16_t>& out, uint64_t maximum,
+                             bool requireTerminator = true) {
+        out.clear();
+        if (!address || !maximum || maximum > MaxString ||
+            address > UINT64_MAX - maximum * sizeof(uint16_t))
+            return false;
+        out.reserve(static_cast<size_t>(std::min<uint64_t>(maximum, 4096)));
+        for (uint64_t i = 0; i < maximum; ++i) {
+            uint16_t ch = 0;
+            if (!ReadBytes(c, address + i * sizeof(uint16_t), &ch, sizeof(ch)))
+                return false;
+            if (ch == 0)
+                return true;
+            out.push_back(ch);
+        }
+        return !requireTerminator;
+    };
+
+    const auto writeWide = [](GuestCallContext& c, uint64_t address,
+                              const std::vector<uint16_t>& value) {
+        return !value.empty() &&
+            WriteBytes(c, address, value.data(), value.size() * sizeof(uint16_t));
+    };
+
+    Register(emulator, "wcslen", [readWide](GuestCallContext& c) {
+        std::vector<uint16_t> value;
+        if (!readWide(c, c.Argument(0), value, MaxString))
+            return c.ReturnStatus(-1);
+        return c.Return(value.size());
+    });
+
+    Register(emulator, "wcscmp", [readWide](GuestCallContext& c) {
+        std::vector<uint16_t> a, b;
+        if (!readWide(c, c.Argument(0), a, MaxString) ||
+            !readWide(c, c.Argument(1), b, MaxString))
+            return c.ReturnStatus(-1);
+        const size_t count = std::min(a.size(), b.size());
+        for (size_t i = 0; i < count; ++i) {
+            if (a[i] != b[i])
+                return c.Return(static_cast<uint64_t>(
+                    static_cast<int64_t>(static_cast<int>(a[i]) - static_cast<int>(b[i]))));
+        }
+        const int result = a.size() == b.size() ? 0 :
+            (a.size() > count ? static_cast<int>(a[count]) : 0) -
+            (b.size() > count ? static_cast<int>(b[count]) : 0);
+        return c.Return(static_cast<uint64_t>(static_cast<int64_t>(result)));
+    });
+
+    Register(emulator, "wcsncmp", [readWide](GuestCallContext& c) {
+        const uint64_t maximum = c.Argument(2);
+        if (maximum > MaxString) return c.ReturnStatus(-1);
+        if (!maximum) return c.Return(0);
+        std::vector<uint16_t> a, b;
+        if (!readWide(c, c.Argument(0), a, maximum, false) ||
+            !readWide(c, c.Argument(1), b, maximum, false))
+            return c.ReturnStatus(-1);
+        for (uint64_t i = 0; i < maximum; ++i) {
+            const uint16_t x = i < a.size() ? a[static_cast<size_t>(i)] : 0;
+            const uint16_t y = i < b.size() ? b[static_cast<size_t>(i)] : 0;
+            if (x != y)
+                return c.Return(static_cast<uint64_t>(
+                    static_cast<int64_t>(static_cast<int>(x) - static_cast<int>(y))));
+            if (!x) break;
+        }
+        return c.Return(0);
+    });
+
+    Register(emulator, "wcscpy", [readWide, writeWide](GuestCallContext& c) {
+        const uint64_t dst = c.Argument(0);
+        std::vector<uint16_t> value;
+        if (!readWide(c, c.Argument(1), value, MaxString))
+            return c.ReturnStatus(-1);
+        value.push_back(0);
+        if (!writeWide(c, dst, value)) return c.ReturnStatus(-1);
+        return c.Return(dst);
+    });
+
+    Register(emulator, "wcsncpy", [readWide, writeWide](GuestCallContext& c) {
+        const uint64_t dst = c.Argument(0);
+        const uint64_t maximum = c.Argument(2);
+        if (maximum > MaxTransfer / sizeof(uint16_t))
+            return c.ReturnStatus(-1);
+        if (!maximum) return c.Return(dst);
+        std::vector<uint16_t> value;
+        if (!readWide(c, c.Argument(1), value, maximum, false))
+            return c.ReturnStatus(-1);
+        value.resize(static_cast<size_t>(maximum), 0);
+        if (!writeWide(c, dst, value)) return c.ReturnStatus(-1);
+        return c.Return(dst);
+    });
+
+    Register(emulator, "wcschr", [readWide](GuestCallContext& c) {
+        const uint64_t address = c.Argument(0);
+        const uint16_t target = static_cast<uint16_t>(c.Argument(1));
+        std::vector<uint16_t> value;
+        if (!readWide(c, address, value, MaxString))
+            return c.ReturnStatus(-1);
+        for (size_t i = 0; i <= value.size(); ++i) {
+            const uint16_t current = i < value.size() ? value[i] : 0;
+            if (current == target)
+                return c.Return(address + i * sizeof(uint16_t));
+        }
+        return c.Return(0);
+    });
+
+    Register(emulator, "wcsrchr", [readWide](GuestCallContext& c) {
+        const uint64_t address = c.Argument(0);
+        const uint16_t target = static_cast<uint16_t>(c.Argument(1));
+        std::vector<uint16_t> value;
+        if (!readWide(c, address, value, MaxString))
+            return c.ReturnStatus(-1);
+        for (size_t i = value.size() + 1; i > 0; --i) {
+            const size_t index = i - 1;
+            const uint16_t current = index < value.size() ? value[index] : 0;
+            if (current == target)
+                return c.Return(address + index * sizeof(uint16_t));
+        }
+        return c.Return(0);
+    });
+
+    Register(emulator, "wcsstr", [readWide](GuestCallContext& c) {
+        const uint64_t address = c.Argument(0);
+        std::vector<uint16_t> haystack, needle;
+        if (!readWide(c, address, haystack, MaxString) ||
+            !readWide(c, c.Argument(1), needle, MaxString))
+            return c.ReturnStatus(-1);
+        if (needle.empty()) return c.Return(address);
+        if (needle.size() > haystack.size()) return c.Return(0);
+        const auto found = std::search(haystack.begin(), haystack.end(),
+                                       needle.begin(), needle.end());
+        if (found == haystack.end()) return c.Return(0);
+        return c.Return(address + static_cast<uint64_t>(
+            std::distance(haystack.begin(), found)) * sizeof(uint16_t));
+    });
+
+    Register(emulator, "wcscpy_s", [readWide, writeWide](GuestCallContext& c) {
+        constexpr uint32_t EINVAL_VALUE = 22;
+        constexpr uint32_t ERANGE_VALUE = 34;
+        const uint64_t dst = c.Argument(0);
+        const uint64_t capacity = c.Argument(1);
+        std::vector<uint16_t> value;
+        const auto clear = [&]() {
+            const uint16_t zero = 0;
+            if (dst) WriteBytes(c, dst, &zero, sizeof(zero));
+        };
+        if (!dst || !capacity || capacity > MaxString ||
+            !readWide(c, c.Argument(2), value, MaxString)) {
+            clear();
+            return c.Return(EINVAL_VALUE);
+        }
+        if (value.size() + 1 > capacity) {
+            clear();
+            return c.Return(ERANGE_VALUE);
+        }
+        value.push_back(0);
+        if (!writeWide(c, dst, value)) {
+            clear();
+            return c.Return(EINVAL_VALUE);
+        }
+        return c.Return(0);
+    });
+
+    Register(emulator, "wcsnlen", [readWide](GuestCallContext& c) {
+        const uint64_t maximum = c.Argument(1);
+        if (maximum > MaxString) return c.ReturnStatus(-1);
+        if (!maximum) return c.Return(0);
+        std::vector<uint16_t> value;
+        if (!readWide(c, c.Argument(0), value, maximum, false))
+            return c.ReturnStatus(-1);
+        return c.Return(value.size());
+    });
     Register(emulator, "wcscat_s", [](GuestCallContext& c) {
         constexpr uint32_t EINVAL_VALUE = 22;
         constexpr uint32_t ERANGE_VALUE = 34;

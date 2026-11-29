@@ -260,6 +260,96 @@ void RegisterKernelProcessImports(Emulator& emulator, KernelThreadManager& threa
     modules.RegisterApiSet(
         "api-ms-win-core-psm-appnotify-l1-1-0", "kernelbase.dll");
     modules.RegisterApiSet("api-ms-win-core-psm-appnotify-l1-1-1", "kernelbase.dll");
+    // Basic Winsock initialization and lifecycle.
+    static std::atomic<uint32_t> winsockStartupCount{0};
+    static thread_local int32_t winsockLastError = 0;
+
+    struct GuestWSAData {
+        uint16_t version = 0x0202;
+        uint16_t highVersion = 0x0202;
+        uint16_t maxSockets = 0xFFFF;
+        uint16_t maxUdpDg = 0xFFFF;
+        uint64_t vendorInfo = 0;
+        char description[257]{};
+        char systemStatus[129]{};
+    };
+    static_assert(sizeof(GuestWSAData) == 408);
+    static_assert(offsetof(GuestWSAData, vendorInfo) == 8);
+    static_assert(offsetof(GuestWSAData, description) == 16);
+
+    const auto wsaStartup = [](GuestCallContext& call) {
+        constexpr uint32_t WSAEFAULT = 10014;
+        constexpr uint32_t WSAVERNOTSUPPORTED = 10092;
+
+        const uint16_t requested = static_cast<uint16_t>(call.Argument(0));
+        const uint64_t output = call.Argument(1);
+
+        if (output == 0)
+            return call.Return(WSAEFAULT);
+
+        if (requested != 0x0202 && requested != 0x0200)
+            return call.Return(WSAVERNOTSUPPORTED);
+
+        GuestWSAData data{};
+        data.version = requested;
+        data.highVersion = 0x0202;
+
+        const char description[] = "XSE Winsock Compatibility Layer";
+        const char status[] = "Winsock initialized";
+
+        std::copy(
+            std::begin(description), std::end(description),
+            std::begin(data.description)
+        );
+        std::copy(
+            std::begin(status), std::end(status),
+            std::begin(data.systemStatus)
+        );
+
+        if (!call.WriteArgument(1, &data, sizeof(data)))
+            return call.Return(WSAEFAULT);
+
+        winsockStartupCount.fetch_add(1, std::memory_order_relaxed);
+        return call.Return(0);
+    };
+
+    const auto wsaCleanup = [](GuestCallContext& call) {
+        constexpr uint32_t WSANOTINITIALISED = 10093;
+
+        uint32_t current = winsockStartupCount.load(std::memory_order_relaxed);
+
+        while (current != 0) {
+            if (winsockStartupCount.compare_exchange_weak(
+                    current, current - 1,
+                    std::memory_order_relaxed)) {
+                return call.Return(0);
+            }
+        }
+
+        winsockLastError = WSANOTINITIALISED;
+        return call.Return(static_cast<uint32_t>(-1));
+    };
+
+    const auto wsaGetLastError = [](GuestCallContext& call) {
+        return call.Return(static_cast<uint32_t>(winsockLastError));
+    };
+
+    const auto wsaSetLastError = [](GuestCallContext& call) {
+        winsockLastError = static_cast<int32_t>(call.Argument(0));
+        return call.Return(0);
+    };
+
+    modules.RegisterSystemImport("ws2_32.dll", "WSAStartup", wsaStartup);
+    modules.RegisterSystemImport("ws2_32.dll", uint16_t{115}, wsaStartup);
+
+    modules.RegisterSystemImport("ws2_32.dll", "WSACleanup", wsaCleanup);
+    modules.RegisterSystemImport("ws2_32.dll", uint16_t{116}, wsaCleanup);
+
+    modules.RegisterSystemImport("ws2_32.dll", "WSAGetLastError", wsaGetLastError);
+    modules.RegisterSystemImport("ws2_32.dll", uint16_t{111}, wsaGetLastError);
+
+    modules.RegisterSystemImport("ws2_32.dll", "WSASetLastError", wsaSetLastError);
+    modules.RegisterSystemImport("ws2_32.dll", uint16_t{112}, wsaSetLastError);
     std::random_device entropy;
     const uint64_t pointerCookie = (static_cast<uint64_t>(entropy()) << 32) | entropy();
     const int pointerRotation = static_cast<int>(pointerCookie & 63);

@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <span>
 #include <utility>
@@ -64,6 +65,98 @@ struct SListHeader {
     }
 };
 
+std::mutex g_guestAtomicMutex;
+
+template<typename T, typename Operation>
+void RegisterAtomicImport(
+    loader::ModuleManager& modules,
+    const char* library,
+    const char* name,
+    Operation operation,
+    bool returnsNewValue = false
+) {
+    const auto handler = [operation, returnsNewValue](GuestCallContext& call) {
+        const uint64_t address = call.Argument(0);
+        if (!address || address % alignof(T) != 0)
+            return false;
+
+        std::lock_guard lock(g_guestAtomicMutex);
+
+        T original{};
+        if (!call.memory.Read(address, std::as_writable_bytes(std::span(&original, 1))))
+            return false;
+
+        const T a = static_cast<T>(call.Argument(1));
+        const T b = static_cast<T>(call.Argument(2));
+        const T updated = operation(original, a, b);
+
+        if (updated != original &&
+            !call.memory.Write(address, std::as_bytes(std::span(&updated, 1))))
+            return false;
+
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        return call.Return(static_cast<uint64_t>(
+            returnsNewValue ? updated : original));
+    };
+
+    modules.RegisterSystemImport(library, name, handler);
+    for (const char* suffix : {"Acquire", "Release", "NoFence"})
+        modules.RegisterSystemImport(library, std::string(name) + suffix, handler);
+}
+
+void RegisterAtomicFamily(loader::ModuleManager& modules, const char* library) {
+    using U32 = uint32_t;
+    using U64 = uint64_t;
+
+#define XSE_ATOMIC32(name, expression, newValue) \
+    RegisterAtomicImport<U32>(modules, library, name, \
+        [](U32 oldValue, U32 a, U32 b) { return (expression); }, newValue)
+
+#define XSE_ATOMIC64(name, expression, newValue) \
+    RegisterAtomicImport<U64>(modules, library, name, \
+        [](U64 oldValue, U64 a, U64 b) { return (expression); }, newValue)
+
+    XSE_ATOMIC32("InterlockedCompareExchange",
+        oldValue == b ? a : oldValue, false);
+    XSE_ATOMIC32("InterlockedExchange", a, false);
+    XSE_ATOMIC32("InterlockedExchangeAdd", oldValue + a, false);
+    XSE_ATOMIC32("InterlockedIncrement", oldValue + 1, true);
+    XSE_ATOMIC32("InterlockedDecrement", oldValue - 1, true);
+    XSE_ATOMIC32("InterlockedAdd", oldValue + a, true);
+    XSE_ATOMIC32("InterlockedAnd", oldValue & a, false);
+    XSE_ATOMIC32("InterlockedOr", oldValue | a, false);
+    XSE_ATOMIC32("InterlockedXor", oldValue ^ a, false);
+
+    XSE_ATOMIC64("InterlockedCompareExchange64",
+        oldValue == b ? a : oldValue, false);
+    XSE_ATOMIC64("InterlockedExchange64", a, false);
+    XSE_ATOMIC64("InterlockedExchangeAdd64", oldValue + a, false);
+    XSE_ATOMIC64("InterlockedIncrement64", oldValue + 1, true);
+    XSE_ATOMIC64("InterlockedDecrement64", oldValue - 1, true);
+    XSE_ATOMIC64("InterlockedAdd64", oldValue + a, true);
+    XSE_ATOMIC64("InterlockedAnd64", oldValue & a, false);
+    XSE_ATOMIC64("InterlockedOr64", oldValue | a, false);
+    XSE_ATOMIC64("InterlockedXor64", oldValue ^ a, false);
+
+    XSE_ATOMIC64("InterlockedCompareExchangePointer",
+        oldValue == b ? a : oldValue, false);
+    XSE_ATOMIC64("InterlockedExchangePointer", a, false);
+
+#undef XSE_ATOMIC32
+#undef XSE_ATOMIC64
+
+    modules.RegisterSystemImport(library, "MemoryBarrier",
+        [](GuestCallContext& call) {
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            return call.Return(0);
+        });
+
+    modules.RegisterSystemImport(library, "FlushProcessWriteBuffers",
+        [](GuestCallContext& call) {
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            return call.Return(0);
+        });
+}
 uint64_t DetectProcessorFeatures() {
     // The default Unicorn x86-64 model also backs the guest interpreter.
     uc_engine* raw = nullptr;
@@ -748,7 +841,8 @@ modules.RegisterSystemImport(library, "InterlockedPushEntrySList", [](GuestCallC
             SListHeader header;
             return (call.Argument(0) & 15) == 0 &&
                 call.ReadArgument(0, &header, sizeof(header)) && call.Return(header.Depth());
-        });
+});
+        RegisterAtomicFamily(modules, library);
     }
 }
 

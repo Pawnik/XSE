@@ -1,3 +1,4 @@
+#include <algorithm>
 
 #include "xse\cpu_state.hpp"
 
@@ -9,6 +10,7 @@ CPUState::CPUState() {
 
 void CPUState::Reset() {
     gpr_.fill(0);
+    for (auto& reg : ymm_) reg.fill(std::byte{0});
 
     rip_ = 0;
     rflags_ = RESERVED_RFLAGS_BIT;
@@ -107,6 +109,18 @@ uint64_t CPUState::GetRFLAGS() const {
 
 void CPUState::SetRFLAGS(uint64_t value) {
     rflags_ = value | RESERVED_RFLAGS_BIT;
+}
+
+bool CPUState::ReadVectorRegister(uint32_t index, std::span<std::byte> output) const {
+    if (index >= ymm_.size() || output.size() > ymm_[index].size()) return false;
+    std::copy_n(ymm_[index].begin(), output.size(), output.begin());
+    return true;
+}
+
+bool CPUState::WriteVectorRegister(uint32_t index, std::span<const std::byte> input) {
+    if (index >= ymm_.size() || input.size() > ymm_[index].size()) return false;
+    std::copy(input.begin(), input.end(), ymm_[index].begin());
+    return true;
 }
 
 }

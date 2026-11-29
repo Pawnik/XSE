@@ -1,4 +1,4 @@
-﻿#include "xse/kernel_api.hpp"
+#include "xse/kernel_api.hpp"
 #include "xse/emulator.hpp"
 #include "xse/module_manager.hpp"
 #include "xse/kernel_runtime.hpp"
@@ -15,6 +15,8 @@
 #include <random>
 #include <span>
 #include <utility>
+
+#include <thread>
 #include <vector>
 
 namespace xse::kernel {
@@ -249,7 +251,72 @@ void RegisterKernelProcessImports(Emulator& emulator, KernelThreadManager& threa
         return call.Return(0);
     };
 
+    struct LogicalProcessorInformation {
+        uint64_t processorMask = 0;
+        uint32_t relationship = 0;
+        uint32_t padding = 0;
+        uint64_t reserved[2]{};
+    };
+    static_assert(sizeof(LogicalProcessorInformation) == 32);
+
+    const auto getLogicalProcessorInformation =
+        [&threads](GuestCallContext& call) {
+            constexpr uint32_t ErrorInsufficientBuffer = 122;
+            constexpr uint32_t ErrorNoAccess = 998;
+
+            const uint64_t buffer = call.Argument(0);
+            const uint64_t returnedLength = call.Argument(1);
+
+            if (returnedLength == 0) {
+                threads.SetCurrentLastError(ErrorNoAccess);
+                return call.Return(0);
+            }
+
+            uint32_t bufferLength = 0;
+            if (!call.ReadArgument(1, &bufferLength, sizeof(bufferLength))) {
+                threads.SetCurrentLastError(ErrorNoAccess);
+                return call.Return(0);
+            }
+
+            const uint32_t processorCount = std::clamp(
+                std::thread::hardware_concurrency(), 1u, 64u);
+
+            std::vector<LogicalProcessorInformation> records(processorCount);
+            for (uint32_t i = 0; i < processorCount; ++i) {
+                records[i].processorMask = uint64_t{1} << i;
+                records[i].relationship = 0;
+            }
+
+            const uint32_t required = static_cast<uint32_t>(
+                records.size() * sizeof(LogicalProcessorInformation));
+
+            if (!call.WriteArgument(1, &required, sizeof(required))) {
+                threads.SetCurrentLastError(ErrorNoAccess);
+                return call.Return(0);
+            }
+
+            if (buffer == 0 || bufferLength < required) {
+                threads.SetCurrentLastError(ErrorInsufficientBuffer);
+                return call.Return(0);
+            }
+
+            if (!call.memory.Write(
+                    buffer,
+                    std::span<const std::byte>(
+                        reinterpret_cast<const std::byte*>(records.data()),
+                        required))) {
+                threads.SetCurrentLastError(ErrorNoAccess);
+                return call.Return(0);
+            }
+
+            return call.Return(1);
+        };
     for (const auto* library : {"kernel32.dll", "kernelbase.dll"}) {
+        modules.RegisterSystemImport(
+            library,
+            "GetLogicalProcessorInformation",
+            getLogicalProcessorInformation
+        );
         modules.RegisterSystemImport(library, "IsProcessorFeaturePresent", [](GuestCallContext& call) {
             static const auto features = DetectProcessorFeatures();
             const auto feature = static_cast<uint32_t>(call.Argument(0));
@@ -415,7 +482,22 @@ void RegisterKernelMemoryImports(
             if (allocationType == 0x20402000 && (cpuWindow || gpuWindow)) {
                 return call.Return(memory.ReserveGraphicsAddressSpace(call.Argument(1), gpuWindow));
             }
-            if (graphicsAllocation) {
+                        if (allocationType == 0x20403000 &&
+                attributes == 0x181 &&
+                protection == 0x4) {
+                uint64_t baseAddress = 0;
+                uint64_t regionSize = call.Argument(1);
+
+                const NTSTATUS status = memory.NtAllocateVirtualMemory(
+                    &baseAddress,
+                    &regionSize,
+                    0x3000,
+                    protection
+                );
+
+                return call.Return(status == STATUS_SUCCESS ? baseAddress : 0);
+            }
+if (graphicsAllocation) {
                 return call.Return(memory.AllocateGraphicsMemory(call.Argument(1)));
             }
             return false;

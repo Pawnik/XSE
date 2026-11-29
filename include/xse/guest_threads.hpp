@@ -76,7 +76,8 @@ private:
 
     void RegisterImports();
     void RegisterSynchronizationImports();
-    bool CreateEvent(GuestCallContext& call);
+    bool CreateEvent(GuestCallContext& call, bool wide);
+    bool CreateSemaphore(GuestCallContext& call, bool extended);
     bool ChangeEventState(GuestCallContext& call, bool set);
     void RegisterFlsImports();
     bool FreeFls(GuestCallContext& call);

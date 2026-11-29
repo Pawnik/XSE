@@ -1,4 +1,7 @@
-﻿#include <cerrno>
+#include <cmath>
+#include <array>
+#include <cstring>
+#include <cerrno>
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
@@ -180,6 +183,37 @@ void Register(
         modules.RegisterSystemImport("vcruntime140.dll", name, handler);
     }
     emulator.RegisterImportApi(name, std::move(handler));
+}
+
+
+template<typename T, typename Fn>
+void RegisterUnaryMath(Emulator& emulator, const char* name, Fn function) {
+    Register(emulator, name, [function](GuestCallContext& call) -> bool {
+        std::array<std::byte, 32> xmm{};
+        if (!call.cpu.ReadVectorRegister(0, xmm)) return false;
+        T input{};
+        std::memcpy(&input, xmm.data(), sizeof(T));
+        T output = function(input);
+        if (!call.Return(0)) return false;
+        std::memcpy(xmm.data(), &output, sizeof(T));
+        return call.cpu.WriteVectorRegister(0, xmm);
+    });
+}
+
+template<typename T, typename Fn>
+void RegisterBinaryMath(Emulator& emulator, const char* name, Fn function) {
+    Register(emulator, name, [function](GuestCallContext& call) -> bool {
+        std::array<std::byte, 32> xmm0{}, xmm1{};
+        if (!call.cpu.ReadVectorRegister(0, xmm0)) return false;
+        if (!call.cpu.ReadVectorRegister(1, xmm1)) return false;
+        T a{}, b{};
+        std::memcpy(&a, xmm0.data(), sizeof(T));
+        std::memcpy(&b, xmm1.data(), sizeof(T));
+        T output = function(a, b);
+        if (!call.Return(0)) return false;
+        std::memcpy(xmm0.data(), &output, sizeof(T));
+        return call.cpu.WriteVectorRegister(0, xmm0);
+    });
 }
 
 }
@@ -555,6 +589,21 @@ void RegisterGuestCRT(Emulator& emulator) {
             static_cast<unsigned char>(std::toupper(value))
         ));
     });
+
+    RegisterUnaryMath<float>(emulator, "tanf", [](float x) { return std::tan(x); });
+    RegisterUnaryMath<double>(emulator, "tan", [](double x) { return std::tan(x); });
+    RegisterUnaryMath<float>(emulator, "sinf", [](float x) { return std::sin(x); });
+    RegisterUnaryMath<float>(emulator, "cosf", [](float x) { return std::cos(x); });
+    RegisterUnaryMath<float>(emulator, "atanf", [](float x) { return std::atan(x); });
+    RegisterUnaryMath<float>(emulator, "sqrtf", [](float x) { return std::sqrt(x); });
+    RegisterUnaryMath<float>(emulator, "expf", [](float x) { return std::exp(x); });
+    RegisterUnaryMath<float>(emulator, "logf", [](float x) { return std::log(x); });
+    RegisterUnaryMath<float>(emulator, "fabsf", [](float x) { return std::fabs(x); });
+    RegisterUnaryMath<float>(emulator, "floorf", [](float x) { return std::floor(x); });
+    RegisterUnaryMath<float>(emulator, "ceilf", [](float x) { return std::ceil(x); });
+    RegisterBinaryMath<float>(emulator, "powf", [](float a, float b) { return std::pow(a,b); });
+    RegisterBinaryMath<float>(emulator, "atan2f", [](float a, float b) { return std::atan2(a,b); });
+    RegisterBinaryMath<float>(emulator, "fmodf", [](float a, float b) { return std::fmod(a,b); });
 }
 
 }

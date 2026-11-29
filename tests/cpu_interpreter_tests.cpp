@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 
 using namespace xse::cpu;
@@ -528,6 +529,164 @@ int main() {
     CHECK(memory.Read(Output + 32, output) && output == input);
     const std::array<std::byte, 32> zero{};
     CHECK(memory.Read(Output + 64, output) && output == zero);
+
+    // AVX2 opcode 0x70 uses pp, not the opcode, to distinguish the three
+    // shuffle forms.  This includes the title's C4 41 7F 70 FF E8 encoding.
+    std::array<std::byte, 32> shuffleInput{};
+    for (size_t index = 0; index < shuffleInput.size(); ++index) {
+        shuffleInput[index] = static_cast<std::byte>(index);
+    }
+    CHECK(memory.Write(Input, shuffleInput));
+
+    const uint8_t shuffleLowProgram[]{
+        0xC5, 0xFE, 0x6F, 0x01,             // VMOVDQU YMM0, [RCX]
+        0xC5, 0xFF, 0x70, 0xC0, 0xE8,       // VPSHUFLW YMM0, YMM0, 0xE8
+        0xC5, 0xFE, 0x7F, 0x02,             // VMOVDQU [RDX], YMM0
+        0xF4
+    };
+    CHECK(memory.Write(BASE, std::as_bytes(std::span(shuffleLowProgram))));
+    state.SetRIP(BASE);
+    CHECK(cpu.Run(20).reason == StepResult::Halted);
+    CHECK(memory.Read(Output, output));
+    for (size_t half = 0; half < output.size(); half += 16) {
+        CHECK(output[half] == shuffleInput[half]);
+        CHECK(output[half + 2] == shuffleInput[half + 4]);
+        CHECK(output[half + 4] == shuffleInput[half + 4]);
+        CHECK(output[half + 6] == shuffleInput[half + 6]);
+        for (size_t byte = 8; byte < 16; ++byte) {
+            CHECK(output[half + byte] == shuffleInput[half + byte]);
+        }
+    }
+
+    // Exact six-byte instruction that stopped the title at RVA 0x24716C2.
+    const uint8_t titleShuffleProgram[]{
+        0xC4, 0x61, 0x7E, 0x6F, 0x39,       // VMOVDQU YMM15, [RCX]
+        0xC4, 0x41, 0x7F, 0x70, 0xFF, 0xE8, // VPSHUFLW YMM15, YMM15, 0xE8
+        0xC4, 0x61, 0x7E, 0x7F, 0x3A,       // VMOVDQU [RDX], YMM15
+        0xF4
+    };
+    CHECK(memory.Write(BASE, std::as_bytes(std::span(titleShuffleProgram))));
+    state.SetRIP(BASE);
+    CHECK(cpu.Run(20).reason == StepResult::Halted);
+    CHECK(memory.Read(Output, output));
+    CHECK(output[0] == shuffleInput[0]);
+    CHECK(output[2] == shuffleInput[4]);
+    CHECK(output[4] == shuffleInput[4]);
+    CHECK(output[6] == shuffleInput[6]);
+
+    const uint8_t shuffleHighProgram[]{
+        0xC5, 0xFE, 0x6F, 0x01,             // VMOVDQU YMM0, [RCX]
+        0xC5, 0xFE, 0x70, 0xC0, 0x1B,       // VPSHUFHW YMM0, YMM0, 0x1B
+        0xC5, 0xFE, 0x7F, 0x02,             // VMOVDQU [RDX], YMM0
+        0xF4
+    };
+    CHECK(memory.Write(BASE, std::as_bytes(std::span(shuffleHighProgram))));
+    state.SetRIP(BASE);
+    CHECK(cpu.Run(20).reason == StepResult::Halted);
+    CHECK(memory.Read(Output, output));
+    for (size_t half = 0; half < output.size(); half += 16) {
+        for (size_t byte = 0; byte < 8; ++byte) {
+            CHECK(output[half + byte] == shuffleInput[half + byte]);
+        }
+        CHECK(output[half + 8] == shuffleInput[half + 14]);
+        CHECK(output[half + 10] == shuffleInput[half + 12]);
+        CHECK(output[half + 12] == shuffleInput[half + 10]);
+        CHECK(output[half + 14] == shuffleInput[half + 8]);
+    }
+
+    const uint8_t shuffleDwordProgram[]{
+        0xC5, 0xFE, 0x6F, 0x01,             // VMOVDQU YMM0, [RCX]
+        0xC5, 0xFD, 0x70, 0xC0, 0x1B,       // VPSHUFD YMM0, YMM0, 0x1B
+        0xC5, 0xFE, 0x7F, 0x02,             // VMOVDQU [RDX], YMM0
+        0xF4
+    };
+    CHECK(memory.Write(BASE, std::as_bytes(std::span(shuffleDwordProgram))));
+    state.SetRIP(BASE);
+    CHECK(cpu.Run(20).reason == StepResult::Halted);
+    CHECK(memory.Read(Output, output));
+    for (size_t half = 0; half < output.size(); half += 16) {
+        CHECK(output[half] == shuffleInput[half + 12]);
+        CHECK(output[half + 4] == shuffleInput[half + 8]);
+        CHECK(output[half + 8] == shuffleInput[half + 4]);
+        CHECK(output[half + 12] == shuffleInput[half]);
+    }
+
+    // The next game block widens bytes, broadcasts a word, then uses packed
+    // 16-bit add/subtract instructions in a loop.
+    const uint8_t integerWordProgram[]{
+        0xC5, 0xFE, 0x6F, 0x01,             // VMOVDQU YMM0, [RCX]
+        0xC4, 0xE2, 0x7D, 0x20, 0xC8,       // VPMOVSXBW YMM1, XMM0
+        0xC4, 0xE2, 0x7D, 0x79, 0xD0,       // VPBROADCASTW YMM2, XMM0
+        0xC5, 0xF5, 0xFD, 0xDA,             // VPADDW YMM3, YMM1, YMM2
+        0xC5, 0xE5, 0xF9, 0xE2,             // VPSUBW YMM4, YMM3, YMM2
+        0xC5, 0xFE, 0x7F, 0x22,             // VMOVDQU [RDX], YMM4
+        0xF4
+    };
+    CHECK(memory.Write(BASE, std::as_bytes(std::span(integerWordProgram))));
+    state.SetRIP(BASE);
+    CHECK(cpu.Run(30).reason == StepResult::Halted);
+    CHECK(memory.Read(Output, output));
+    for (size_t lane = 0; lane < 16; ++lane) {
+        int16_t actual = 0;
+        std::memcpy(&actual, output.data() + lane * 2, sizeof(actual));
+        CHECK(actual == static_cast<int8_t>(std::to_integer<uint8_t>(shuffleInput[lane])));
+    }
+
+    // VPOR is the next vector operation reached by the title after the
+    // widened lookup-table initialization above.
+    const uint8_t orProgram[]{
+        0xC5, 0xFE, 0x6F, 0x01,             // VMOVDQU YMM0, [RCX]
+        0xC5, 0xFE, 0x6F, 0x0A,             // VMOVDQU YMM1, [RDX]
+        0xC5, 0xFD, 0xEB, 0xD1,             // VPOR YMM2, YMM0, YMM1
+        0xC5, 0xFE, 0x7F, 0x12,             // VMOVDQU [RDX], YMM2
+        0xF4
+    };
+    std::array<std::byte, 32> orInput{};
+    orInput.fill(std::byte{0xA0});
+    CHECK(memory.Write(Input, shuffleInput));
+    CHECK(memory.Write(Output, orInput));
+    CHECK(memory.Write(BASE, std::as_bytes(std::span(orProgram))));
+    state.SetRIP(BASE);
+    CHECK(cpu.Run(20).reason == StepResult::Halted);
+    CHECK(memory.Read(Output, output));
+    for (size_t index = 0; index < output.size(); ++index) {
+        CHECK(output[index] == (shuffleInput[index] | orInput[index]));
+    }
+
+    // AVX2 conversion and integer operations used by the following allocator
+    // initialization loop in the title.
+    const uint8_t conversionProgram[]{
+        0xC5, 0xFE, 0x6F, 0x01,             // VMOVDQU YMM0, [RCX]
+        0xC4, 0xE2, 0x7D, 0x21, 0xC8,       // VPMOVSXBD YMM1, XMM0
+        0xC5, 0xF5, 0xFE, 0xD1,             // VPADDD YMM2, YMM1, YMM1
+        0xC5, 0xFD, 0x72, 0xF2, 0x01,       // VPSLLD YMM2, 1
+        0xC5, 0xED, 0x6B, 0xD2,             // VPACKSSDW YMM2, YMM2, YMM2
+        0xC4, 0xE2, 0x7D, 0x33, 0xDA,       // VPMOVZXWD YMM3, XMM2
+        0xC5, 0xFE, 0x7F, 0x1A,             // VMOVDQU [RDX], YMM3
+        0xF4
+    };
+    std::array<std::byte, 32> conversionInput{};
+    conversionInput[0] = std::byte{0x80};
+    conversionInput[1] = std::byte{0xFF};
+    conversionInput[2] = std::byte{0x00};
+    conversionInput[3] = std::byte{0x01};
+    conversionInput[4] = std::byte{0x02};
+    conversionInput[5] = std::byte{0x7F};
+    CHECK(memory.Write(Input, conversionInput));
+    CHECK(memory.Write(BASE, std::as_bytes(std::span(conversionProgram))));
+    state.SetRIP(BASE);
+    CHECK(cpu.Run(30).reason == StepResult::Halted);
+    CHECK(memory.Read(Output, output));
+    for (size_t lane = 0; lane < 8; ++lane) {
+        uint32_t actual = 0;
+        std::memcpy(&actual, output.data() + lane * 4, sizeof(actual));
+        const auto expected = static_cast<uint32_t>(static_cast<uint16_t>(
+            static_cast<int16_t>(
+                static_cast<int8_t>(std::to_integer<uint8_t>(conversionInput[lane])) * 4
+            )
+        ));
+        CHECK(actual == expected);
+    }
 
     std::cout << "All CPU Decoder v2 tests passed.\n";
     return 0;

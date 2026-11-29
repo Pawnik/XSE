@@ -67,9 +67,49 @@ void GuestThreadRuntime::RegisterSynchronizationImports() {
     });
     for (const auto* library : {"kernel32.dll", "kernelbase.dll"}) {
         modules.RegisterSystemImport(library, "CreateEventW", [this](GuestCallContext& call) {
-            return CreateEvent(call);
+            return CreateEvent(call, true);
         });
-        modules.RegisterSystemImport(library, "SetEvent", [this](GuestCallContext& call) {
+        modules.RegisterSystemImport(library, "CreateEventA", [this](GuestCallContext& call) {
+            return CreateEvent(call, false);
+        });
+        modules.RegisterSystemImport(library, "CreateSemaphoreExW", [this](GuestCallContext& call) {
+            return CreateSemaphore(call, true);
+        });
+        modules.RegisterSystemImport(library, "CreateSemaphoreW", [this](GuestCallContext& call) {
+            return CreateSemaphore(call, false);
+        });
+        modules.RegisterSystemImport(library, "ReleaseSemaphore", [this](GuestCallContext& call) {
+            const GuestHandle handle = call.Argument(0);
+            const int32_t count = static_cast<int32_t>(call.Argument(1));
+            const uint64_t previousAddress = call.Argument(2);
+
+            if (count <= 0) {
+                return Fail(call, ErrorInvalidParameter);
+            }
+
+            uint32_t access = 0;
+            auto semaphore = std::dynamic_pointer_cast<SemaphoreObject>(
+                objects_.Reference(handle, &access));
+
+            if (!semaphore) {
+                return Fail(call, ErrorInvalidHandle);
+            }
+            if ((access & 2u) == 0) {
+                return Fail(call, ErrorAccessDenied);
+            }
+
+            int32_t previousCount = 0;
+            if (!semaphore->Release(count, &previousCount)) {
+                return Fail(call, 298);
+            }
+
+            if (previousAddress != 0 &&
+                !call.WriteArgument(2, &previousCount, sizeof(previousCount))) {
+                return Fail(call, ErrorNoAccess);
+            }
+
+            return call.Return(1);
+        });        modules.RegisterSystemImport(library, "SetEvent", [this](GuestCallContext& call) {
             return ChangeEventState(call, true);
         });
         modules.RegisterSystemImport(library, "ResetEvent", [this](GuestCallContext& call) {
@@ -106,7 +146,7 @@ void GuestThreadRuntime::RegisterSynchronizationImports() {
     }
 }
 
-bool GuestThreadRuntime::CreateEvent(GuestCallContext& call) {
+bool GuestThreadRuntime::CreateEvent(GuestCallContext& call, bool wide) {
     if (call.Argument(0) != 0) {
         EventSecurityAttributes attributes{};
         if (!call.ReadArgument(0, &attributes, sizeof(attributes))) {
@@ -122,37 +162,138 @@ bool GuestThreadRuntime::CreateEvent(GuestCallContext& call) {
 
     try {
         std::string name;
-        if (const auto address = call.Argument(3)) {
-            std::wstring wide;
-            if (!call.ReadString(address, wide, 261)) {
-                return Fail(call, ErrorInvalidParameter);
+        const auto address = call.Argument(3);
+
+        if (address != 0) {
+            if (wide) {
+                std::wstring guestName;
+                if (!call.ReadString(address, guestName, 261)) {
+                    return Fail(call, ErrorInvalidParameter);
+                }
+
+                const auto utf8 = std::filesystem::path(guestName).u8string();
+                name.assign(utf8.begin(), utf8.end());
+            } else {
+                if (!call.ReadString(address, name, 261)) {
+                    return Fail(call, ErrorInvalidParameter);
+                }
             }
-            const auto utf8 = std::filesystem::path(wide).u8string();
-            name.assign(utf8.begin(), utf8.end());
         }
+
         if (const auto existing = objects_.FindNamed(name)) {
             auto event = objects_.ReferenceAs<EventObject>(existing);
             if (!event) {
                 return Fail(call, ErrorInvalidHandle);
             }
+
             const auto handle = objects_.Insert(std::move(event));
             if (handle == 0) {
                 return Fail(call, ErrorNotEnoughMemory);
             }
+
             threads_.SetCurrentLastError(ErrorAlreadyExists);
             return call.Return(handle);
         }
-        const auto handle = services_.CreateEvent(static_cast<uint32_t>(call.Argument(1)) != 0,
-                                                   static_cast<uint32_t>(call.Argument(2)) != 0,
-                                                   std::move(name));
-        return handle != 0 ? call.Return(handle) : Fail(call, ErrorNotEnoughMemory);
+
+        const auto handle = services_.CreateEvent(
+            static_cast<uint32_t>(call.Argument(1)) != 0,
+            static_cast<uint32_t>(call.Argument(2)) != 0,
+            std::move(name));
+
+        return handle != 0
+            ? call.Return(handle)
+            : Fail(call, ErrorNotEnoughMemory);
     } catch (const std::filesystem::filesystem_error&) {
         return Fail(call, ErrorInvalidParameter);
     } catch (const std::bad_alloc&) {
         return Fail(call, ErrorNotEnoughMemory);
     }
 }
+bool GuestThreadRuntime::CreateSemaphore(
+    GuestCallContext& call,
+    bool extended
+) {
+    const uint64_t attributesAddress = call.Argument(0);
+    const int32_t initialCount = static_cast<int32_t>(
+        call.Argument(1));
+    const int32_t maximumCount = static_cast<int32_t>(
+        call.Argument(2));
+    const uint64_t nameAddress = call.Argument(3);
+    const uint32_t flags = extended
+        ? static_cast<uint32_t>(call.Argument(4)) : 0;
+    const uint32_t desiredAccess = extended
+        ? static_cast<uint32_t>(call.Argument(5)) : 0x001F0003;
 
+    if (flags != 0 || initialCount < 0 ||
+        maximumCount <= 0 || initialCount > maximumCount) {
+        return Fail(call, ErrorInvalidParameter);
+    }
+
+    if (attributesAddress != 0) {
+        EventSecurityAttributes attributes{};
+        if (!call.ReadArgument(0, &attributes, sizeof(attributes))) {
+            return Fail(call, ErrorNoAccess);
+        }
+        if (attributes.length != sizeof(attributes)) {
+            return Fail(call, ErrorInvalidParameter);
+        }
+        if (attributes.descriptor != 0 || attributes.inheritHandle != 0) {
+            return Fail(call, ErrorNotSupported);
+        }
+    }
+
+    try {
+        std::string name;
+
+        if (nameAddress != 0) {
+            std::wstring wide;
+            if (!call.ReadString(nameAddress, wide, 261)) {
+                return Fail(call, ErrorInvalidParameter);
+            }
+            const auto utf8 = std::filesystem::path(wide).u8string();
+            name.assign(utf8.begin(), utf8.end());
+        }
+
+        if (!name.empty()) {
+            const GuestHandle existingHandle = objects_.FindNamed(name);
+
+            if (existingHandle != 0) {
+                auto existing = objects_.ReferenceAs<SemaphoreObject>(
+                    existingHandle);
+
+                if (!existing) {
+                    return Fail(call, ErrorInvalidHandle);
+                }
+
+                const GuestHandle handle = objects_.Insert(
+                    std::move(existing), desiredAccess);
+
+                if (handle == 0) {
+                    return Fail(call, ErrorNotEnoughMemory);
+                }
+
+                threads_.SetCurrentLastError(ErrorAlreadyExists);
+                return call.Return(handle);
+            }
+        }
+
+        auto semaphore = std::make_shared<SemaphoreObject>(
+            initialCount, maximumCount, std::move(name));
+
+        const GuestHandle handle = objects_.Insert(
+            std::move(semaphore), desiredAccess);
+
+        if (handle == 0) {
+            return Fail(call, ErrorNotEnoughMemory);
+        }
+
+        return call.Return(handle);
+    } catch (const std::filesystem::filesystem_error&) {
+        return Fail(call, ErrorInvalidParameter);
+    } catch (const std::bad_alloc&) {
+        return Fail(call, ErrorNotEnoughMemory);
+    }
+}
 bool GuestThreadRuntime::ChangeEventState(GuestCallContext& call, bool set) {
     uint32_t access = 0;
     const auto event = std::dynamic_pointer_cast<EventObject>(objects_.Reference(call.Argument(0), &access));

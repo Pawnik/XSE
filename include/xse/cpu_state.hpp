@@ -4,6 +4,9 @@
 #include <array>
 #include <cstdint>
 
+
+#include <cstddef>
+#include <span>
 namespace xse::cpu {
 
 enum class RegisterWidth : uint8_t {
@@ -59,8 +62,11 @@ public:
     uint64_t GetRFLAGS() const;
     void SetRFLAGS(uint64_t value);
 
+    bool ReadVectorRegister(uint32_t index, std::span<std::byte> output) const;
+    bool WriteVectorRegister(uint32_t index, std::span<const std::byte> input);
 private:
     std::array<uint64_t, 16> gpr_{};
+    std::array<std::array<std::byte, 32>, 16> ymm_{};
 
     uint64_t rip_ = 0;
     uint64_t rflags_ = RESERVED_RFLAGS_BIT;

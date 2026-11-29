@@ -347,7 +347,13 @@ bool CPUInterpreter::SyncStateToEngine() {
         }
     }
 
-    uint64_t rip = state_.GetRIP();
+        for (uint32_t i = 0; i < 16; ++i) {
+        std::array<std::byte, 32> value{};
+        if (!state_.ReadVectorRegister(i, value)) return false;
+        size_t size = value.size();
+        if (uc_reg_write2(engine_, UC_X86_REG_YMM0 + i, value.data(), &size) != UC_ERR_OK) return false;
+    }
+uint64_t rip = state_.GetRIP();
 
     if (uc_reg_write(engine_, UC_X86_REG_RIP, &rip) != UC_ERR_OK) {
         return false;
@@ -373,7 +379,13 @@ bool CPUInterpreter::SyncStateFromEngine() {
         );
     }
 
-    uint64_t rip = 0;
+        for (uint32_t i = 0; i < 16; ++i) {
+        std::array<std::byte, 32> value{};
+        size_t size = value.size();
+        if (uc_reg_read2(engine_, UC_X86_REG_YMM0 + i, value.data(), &size) != UC_ERR_OK) return false;
+        if (!state_.WriteVectorRegister(i, value)) return false;
+    }
+uint64_t rip = 0;
 
     if (uc_reg_read(engine_, UC_X86_REG_RIP, &rip) != UC_ERR_OK) {
         return false;

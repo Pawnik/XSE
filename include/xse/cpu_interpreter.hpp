@@ -149,6 +149,10 @@ bool SyncMemoryToEngine();
     uint64_t instructionsExecuted_ = 0;
     uint64_t stopAddress_ = 0;
     uint32_t stopSize_ = 0;
+    uint64_t memoryFaultAddress_ = 0;
+    int memoryFaultSize_ = 0;
+    uc_mem_type memoryFaultType_ = UC_MEM_READ;
+    bool memoryFaultValid_ = false;
 
     StepResult hookStopReason_ = StepResult::Executed;
     bool instructionHandled_ = false;

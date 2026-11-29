@@ -77,7 +77,12 @@ CPUInterpreter::CPUInterpreter(
     if (uc_hook_add(
         engine_,
         &memoryInvalidHook_,
-        UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED | UC_HOOK_MEM_FETCH_UNMAPPED,
+        UC_HOOK_MEM_READ_UNMAPPED |
+        UC_HOOK_MEM_WRITE_UNMAPPED |
+        UC_HOOK_MEM_FETCH_UNMAPPED |
+        UC_HOOK_MEM_READ_PROT |
+        UC_HOOK_MEM_WRITE_PROT |
+        UC_HOOK_MEM_FETCH_PROT,
         reinterpret_cast<void*>(MemoryInvalidHook),
         this,
         1,
@@ -593,20 +598,34 @@ void CPUInterpreter::MemoryWriteHook(
     }
 }bool CPUInterpreter::MemoryInvalidHook(
     uc_engine*,
-    uc_mem_type,
+    uc_mem_type type,
     uint64_t address,
     int size,
     int64_t,
     void* userData
 ) {
-    if (size <= 0 || !userData) {
+    if (!userData || size <= 0) {
         return false;
     }
 
     auto* self = static_cast<CPUInterpreter*>(userData);
-    constexpr uint64_t pageSize = 0x1000;
+    self->memoryFaultAddress_ = address;
+    self->memoryFaultSize_ = size;
+    self->memoryFaultType_ = type;
+    self->memoryFaultValid_ = true;
 
+    const bool unmapped =
+        type == UC_MEM_READ_UNMAPPED ||
+        type == UC_MEM_WRITE_UNMAPPED ||
+        type == UC_MEM_FETCH_UNMAPPED;
+
+    if (!unmapped) {
+        return false;
+    }
+
+    constexpr uint64_t pageSize = memory::GuestMemory::PAGE_SIZE;
     const uint64_t accessSize = static_cast<uint64_t>(size);
+
     if (accessSize - 1 > UINT64_MAX - address) {
         return false;
     }
@@ -619,11 +638,9 @@ void CPUInterpreter::MemoryWriteHook(
         if (!self->memory_.CommitDemandPage(page)) {
             return false;
         }
-
         if (page == lastPage) {
             break;
         }
-
         if (page > UINT64_MAX - pageSize) {
             return false;
         }
@@ -738,6 +755,10 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
     instructionsExecuted_ = 0;
     stopAddress_ = 0;
     stopSize_ = 0;
+    memoryFaultAddress_ = 0;
+    memoryFaultSize_ = 0;
+    memoryFaultType_ = UC_MEM_READ;
+    memoryFaultValid_ = false;
     hookStopReason_ = StepResult::Executed;
     instructionHandled_ = false;
     yieldRequested_ = false;
@@ -792,6 +813,34 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
         }
 
         if (executionResult != UC_ERR_OK) {
+            std::cerr << "\n=== UNICORN EXECUTION FAULT ===\n"
+                      << "Error: " << uc_strerror(executionResult) << '\n';
+
+            uint64_t faultRip = 0;
+            if (uc_reg_read(engine_, UC_X86_REG_RIP, &faultRip) == UC_ERR_OK) {
+                std::cerr << "RIP: 0x" << std::hex << faultRip << '\n';
+            }
+
+            if (memoryFaultValid_) {
+                const char* access = "UNKNOWN";
+                switch (memoryFaultType_) {
+                case UC_MEM_READ_UNMAPPED:
+                case UC_MEM_READ_PROT: access = "READ"; break;
+                case UC_MEM_WRITE_UNMAPPED:
+                case UC_MEM_WRITE_PROT: access = "WRITE"; break;
+                case UC_MEM_FETCH_UNMAPPED:
+                case UC_MEM_FETCH_PROT: access = "FETCH"; break;
+                default: break;
+                }
+
+                std::cerr << "Access: " << access
+                          << "\nAddress: 0x" << std::hex << memoryFaultAddress_
+                          << "\nSize: " << std::dec << memoryFaultSize_ << '\n';
+            } else {
+                std::cerr << "No memory hook details were captured.\n";
+            }
+
+            std::cerr << "=== END UNICORN FAULT ===\n" << std::flush;
             result.reason = ConvertError(executionResult);
             result.instructionsExecuted = instructionsExecuted_;
             return result;

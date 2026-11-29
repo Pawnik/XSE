@@ -16,6 +16,7 @@
 #include <bit>
 #include <charconv>
 #include <cstdio>
+#include <cwchar>
 #include <limits>
 #include <span>
 #include <string>
@@ -325,6 +326,222 @@ bool FormatSecure(GuestCallContext& call, GuestHeap& heap) {
     return call.Return(output.size());
 }
 
+
+// Secure wide-character printf implementation. Guest wchar_t is UTF-16.
+bool FormatWideSecure(GuestCallContext& call, GuestHeap& heap) {
+    static_assert(sizeof(wchar_t) == 2);
+    const uint64_t destination = call.Argument(1);
+    const uint64_t capacity = call.Argument(2);
+    const uint64_t formatAddress = call.Argument(3);
+
+    const auto fail = [&](int32_t error) {
+        const wchar_t nul = 0;
+        if (destination && capacity)
+            call.memory.Write(destination, std::as_bytes(std::span(&nul, 1)));
+        heap.SetErrno(error);
+        return call.Return(UINT32_MAX);
+    };
+
+    if (!destination || !capacity || capacity > 0x100000 ||
+        !formatAddress || call.Argument(4) != 0)
+        return fail(InvalidArgument);
+
+    std::wstring format;
+    if (!ReadText(call, formatAddress, 32768, format, true))
+        return fail(InvalidArgument);
+
+    std::wstring output;
+    uint64_t arguments = call.Argument(5);
+
+    auto append = [&](const std::wstring& spec, auto value) -> bool {
+        std::vector<wchar_t> buffer(32768);
+        const int count = std::swprintf(buffer.data(), buffer.size(), spec.c_str(), value);
+        if (count < 0 || static_cast<size_t>(count) >= buffer.size() ||
+            static_cast<size_t>(count) >= capacity - output.size())
+            return false;
+        output.append(buffer.data(), static_cast<size_t>(count));
+        return true;
+    };
+
+    for (size_t i = 0; i < format.size();) {
+        if (format[i] != L'%') {
+            if (output.size() + 1 >= capacity)
+                return fail(RangeError);
+            output.push_back(format[i++]);
+            continue;
+        }
+
+        ++i;
+        if (i < format.size() && format[i] == L'%') {
+            if (output.size() + 1 >= capacity)
+                return fail(RangeError);
+            output.push_back(L'%');
+            ++i;
+            continue;
+        }
+
+        std::wstring spec = L"%";
+        while (i < format.size() && std::wstring_view(L"-+ #0").find(format[i]) != End) {
+            if (spec.find(format[i]) == End)
+                spec.push_back(format[i]);
+            ++i;
+        }
+
+        int32_t width = 0;
+        if (i < format.size() && format[i] == L'*') {
+            uint64_t v = 0;
+            if (!ReadArgument(call, arguments, v)) return fail(InvalidArgument);
+            ++i;
+            width = static_cast<int32_t>(v);
+        } else {
+            while (i < format.size() && format[i] >= L'0' && format[i] <= L'9') {
+                if (width > 100000) return fail(RangeError);
+                width = width * 10 + static_cast<int>(format[i++] - L'0');
+            }
+        }
+        if (width < 0) {
+            if (spec.find(L'-') == End) spec.push_back(L'-');
+            width = -width;
+        }
+        if (width > 100000 || output.size() + static_cast<size_t>(width) >= capacity)
+            return fail(RangeError);
+        if (width) spec += std::to_wstring(width);
+
+        int32_t precision = -1;
+        if (i < format.size() && format[i] == L'.') {
+            ++i;
+            if (i < format.size() && format[i] == L'*') {
+                uint64_t v = 0;
+                if (!ReadArgument(call, arguments, v)) return fail(InvalidArgument);
+                precision = static_cast<int32_t>(v);
+                ++i;
+            } else {
+                precision = 0;
+                while (i < format.size() && format[i] >= L'0' && format[i] <= L'9') {
+                    if (precision > 100000) return fail(RangeError);
+                    precision = precision * 10 + static_cast<int>(format[i++] - L'0');
+                }
+            }
+            if (precision >= 0) {
+                if (static_cast<size_t>(precision) >= capacity - output.size())
+                    return fail(RangeError);
+                spec += L"." + std::to_wstring(precision);
+            }
+        }
+
+        std::wstring length;
+        for (const wchar_t* candidate : {L"I64", L"I32", L"hh", L"ll", L"h", L"l", L"I", L"w", L"j", L"t", L"z", L"L"}) {
+            const size_t n = std::wcslen(candidate);
+            if (format.compare(i, n, candidate) == 0) {
+                length = candidate;
+                i += n;
+                break;
+            }
+        }
+        if (i >= format.size()) return fail(InvalidArgument);
+        const wchar_t conversion = format[i++];
+
+        uint64_t value = 0;
+        if (!ReadArgument(call, arguments, value))
+            return fail(InvalidArgument);
+
+        if (std::wstring_view(L"diouxX").find(conversion) != End) {
+            const bool wide = length == L"I64" || length == L"ll" ||
+                length == L"I" || length == L"j" || length == L"z" || length == L"t";
+            spec += L"ll";
+            spec.push_back(conversion);
+            if (conversion == L'd' || conversion == L'i') {
+                long long v = static_cast<int64_t>(value);
+                if (!wide) v = length == L"hh" ? static_cast<int8_t>(value) :
+                    length == L"h" ? static_cast<int16_t>(value) : static_cast<int32_t>(value);
+                if (!append(spec, v)) return fail(RangeError);
+            } else {
+                unsigned long long v = value;
+                if (!wide) v = length == L"hh" ? static_cast<uint8_t>(value) :
+                    length == L"h" ? static_cast<uint16_t>(value) : static_cast<uint32_t>(value);
+                if (!append(spec, v)) return fail(RangeError);
+            }
+            continue;
+        }
+
+        if (std::wstring_view(L"aAeEfFgG").find(conversion) != End) {
+            spec.push_back(conversion);
+            if (!append(spec, std::bit_cast<double>(value)))
+                return fail(RangeError);
+            continue;
+        }
+
+        if (conversion == L'p' && length.empty()) {
+            spec += L"llX";
+            if (!append(spec, static_cast<unsigned long long>(value)))
+                return fail(RangeError);
+            continue;
+        }
+
+        if (conversion == L'c' || conversion == L'C') {
+            const bool narrow = length == L"h" || (length.empty() && conversion == L'C');
+            if (narrow) {
+                char ch = static_cast<char>(value);
+                wchar_t wc = static_cast<unsigned char>(ch);
+                if (!append(spec + L"lc", static_cast<int>(wc)))
+                    return fail(RangeError);
+            } else {
+                if (!append(spec + L"lc", static_cast<int>(value & 0xFFFF)))
+                    return fail(RangeError);
+            }
+            continue;
+        }
+
+        if (conversion == L's' || conversion == L'S') {
+            const bool narrow = length == L"h" || (length.empty() && conversion == L'S');
+            std::wstring text;
+            if (value == 0) {
+                text = L"(null)";
+            } else if (narrow) {
+                std::string bytes;
+                const size_t limit = precision >= 0 ? static_cast<size_t>(precision) : 32768;
+                if (!ReadText(call, value, limit, bytes, precision < 0))
+                    return fail(InvalidArgument);
+                if (!bytes.empty()) {
+                    const int needed = MultiByteToWideChar(CP_ACP, 0, bytes.data(),
+                        static_cast<int>(bytes.size()), nullptr, 0);
+                    if (needed <= 0) return fail(InvalidArgument);
+                    text.resize(static_cast<size_t>(needed));
+                    if (MultiByteToWideChar(CP_ACP, 0, bytes.data(),
+                        static_cast<int>(bytes.size()), text.data(), needed) != needed)
+                        return fail(InvalidArgument);
+                }
+            } else {
+                const size_t limit = precision >= 0 ? static_cast<size_t>(precision) : 32768;
+                if (!ReadText(call, value, limit, text, precision < 0))
+                    return fail(InvalidArgument);
+            }
+
+            if (precision >= 0 && text.size() > static_cast<size_t>(precision))
+                text.resize(static_cast<size_t>(precision));
+
+            const std::wstring layout = spec + L"ls";
+            if (!append(layout, text.c_str()))
+                return fail(RangeError);
+            continue;
+        }
+
+        return fail(InvalidArgument);
+    }
+
+    const wchar_t nul = 0;
+    if (output.size() + 1 > capacity)
+        return fail(RangeError);
+
+    std::vector<wchar_t> result(output.begin(), output.end());
+    result.push_back(nul);
+    if (!call.memory.Write(destination,
+            std::as_bytes(std::span(result.data(), result.size()))))
+        return fail(InvalidArgument);
+
+    return call.Return(output.size());
+}
+
 } // namespace
 
 void RegisterGuestFormattedOutput(Emulator& emulator, GuestHeap& heap) {
@@ -339,6 +556,11 @@ void RegisterGuestFormattedOutput(Emulator& emulator, GuestHeap& heap) {
 
         emulator.GetModuleManager().RegisterSystemImport(
             library, "__stdio_common_vsprintf_s", handler
+        );
+
+        emulator.GetModuleManager().RegisterSystemImport(
+            library, "__stdio_common_vswprintf_s",
+            [&heap](GuestCallContext& call) { return FormatWideSecure(call, heap); }
         );
     };
 

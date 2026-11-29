@@ -252,6 +252,7 @@ void RegisterKernelProcessImports(Emulator& emulator, KernelThreadManager& threa
         "api-ms-win-core-processthreads-l1-1-0",
         "api-ms-win-core-processthreads-l1-1-1",
         "api-ms-win-core-processthreads-l1-1-2",
+        "api-ms-win-core-processtopology-l1-1-0",
         "api-ms-win-core-errorhandling-l1-1-0",
     }) {
         modules.RegisterApiSet(contract, "kernelbase.dll");
@@ -497,6 +498,64 @@ void RegisterKernelProcessImports(Emulator& emulator, KernelThreadManager& threa
                     registration < 0x584E550000000001ull
                         ? 0u : E_INVALIDARG
                 );
+            });
+        modules.RegisterSystemImport(
+            library, "GetThreadGroupAffinity",
+            [&threads](GuestCallContext& call) {
+                constexpr uint32_t ErrorInvalidHandle = 6;
+                constexpr uint32_t ErrorNoAccess = 998;
+                constexpr uint64_t CurrentThreadPseudoHandle = UINT64_MAX - 1;
+
+                struct GuestGroupAffinity {
+                    uint64_t mask = 0;
+                    uint16_t group = 0;
+                    uint16_t reserved[3]{};
+                };
+                static_assert(sizeof(GuestGroupAffinity) == 16);
+                static_assert(offsetof(GuestGroupAffinity, group) == 8);
+
+                const uint64_t handle = call.Argument(0);
+                const uint64_t output = call.Argument(1);
+
+                if (output == 0) {
+                    threads.SetCurrentLastError(ErrorNoAccess);
+                    return call.Return(0);
+                }
+
+                uint64_t affinityMask = UINT64_MAX;
+
+                if (handle == CurrentThreadPseudoHandle) {
+                    const auto currentId = threads.CurrentThread();
+                    if (currentId != 0) {
+                        const auto current = threads.GetThread(currentId);
+                        if (!current) {
+                            threads.SetCurrentLastError(ErrorInvalidHandle);
+                            return call.Return(0);
+                        }
+                        affinityMask = current->affinityMask;
+                    }
+                } else {
+                    const auto thread = threads.GetThread(handle);
+                    if (!thread) {
+                        threads.SetCurrentLastError(ErrorInvalidHandle);
+                        return call.Return(0);
+                    }
+                    affinityMask = thread->affinityMask;
+                }
+
+                if (affinityMask == 0)
+                    affinityMask = 1;
+
+                GuestGroupAffinity affinity{};
+                affinity.mask = affinityMask;
+                affinity.group = 0;
+
+                if (!call.WriteArgument(1, &affinity, sizeof(affinity))) {
+                    threads.SetCurrentLastError(ErrorNoAccess);
+                    return call.Return(0);
+                }
+
+                return call.Return(1);
             });
         modules.RegisterSystemImport(library, "IsProcessorFeaturePresent", [](GuestCallContext& call) {
             static const auto features = DetectProcessorFeatures();

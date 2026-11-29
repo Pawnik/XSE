@@ -840,6 +840,24 @@ RunResult CPUInterpreter::Run(uint64_t maximumInstructions) {
                 std::cerr << "No memory hook details were captured.\n";
             }
 
+            std::cerr << "\n=== LAST GUEST INSTRUCTIONS ===\n";
+            {
+                const size_t first =
+                    (traceNext_ + TraceCapacity - traceCount_) % TraceCapacity;
+
+                for (size_t i = 0; i < traceCount_; ++i) {
+                    const auto& entry =
+                        trace_[(first + i) % TraceCapacity];
+
+                    std::cerr << std::dec << i
+                              << ": RIP=0x" << std::hex << entry.address
+                              << " SIZE=" << std::dec << entry.size
+                              << " OPCODE=0x" << std::hex
+                              << static_cast<unsigned>(entry.opcode)
+                              << " RSP=0x" << entry.rsp << '\n';
+                }
+            }
+            std::cerr << "=== END LAST GUEST INSTRUCTIONS ===\n";
             std::cerr << "=== END UNICORN FAULT ===\n" << std::flush;
             result.reason = ConvertError(executionResult);
             result.instructionsExecuted = instructionsExecuted_;

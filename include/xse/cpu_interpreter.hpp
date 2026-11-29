@@ -76,6 +76,8 @@ public:
     bool ReadRegister(int id, std::span<std::byte> output) const;
     bool WriteRegister(int id, std::span<const std::byte> input);
     void RequestYield() noexcept;
+    void SetContinueBreakpoints(bool enabled) noexcept;
+    uint64_t ContinuedBreakpointCount() const noexcept;
 
 private:
     struct TraceEntry {
@@ -151,6 +153,9 @@ bool SyncMemoryToEngine();
     StepResult hookStopReason_ = StepResult::Executed;
     bool instructionHandled_ = false;
     bool yieldRequested_ = false;
+    bool continueBreakpoints_ = false;
+    uint64_t continuedBreakpointCount_ = 0;
+    static constexpr uint64_t MaximumContinuedBreakpoints = 4096;
 };
 
 }

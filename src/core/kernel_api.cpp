@@ -259,6 +259,7 @@ void RegisterKernelProcessImports(Emulator& emulator, KernelThreadManager& threa
     modules.RegisterApiSet("api-ms-win-core-util-l1-1-0", "kernelbase.dll");
     modules.RegisterApiSet(
         "api-ms-win-core-psm-appnotify-l1-1-0", "kernelbase.dll");
+    modules.RegisterApiSet("api-ms-win-core-psm-appnotify-l1-1-1", "kernelbase.dll");
     std::random_device entropy;
     const uint64_t pointerCookie = (static_cast<uint64_t>(entropy()) << 32) | entropy();
     const int pointerRotation = static_cast<int>(pointerCookie & 63);
@@ -365,6 +366,45 @@ void RegisterKernelProcessImports(Emulator& emulator, KernelThreadManager& threa
 
                 return call.Return(
                     registration >= 0x584E530000000001ull
+                        ? 0u : E_INVALIDARG
+                );
+            });
+        modules.RegisterSystemImport(
+            library, "RegisterAppConstrainedChangeNotification",
+            [](GuestCallContext& call) {
+                constexpr uint32_t E_POINTER = 0x80004003u;
+                constexpr uint32_t E_INVALIDARG = 0x80070057u;
+                static std::atomic<uint64_t> nextRegistration{
+                    0x584E540000000001ull
+                };
+
+                const uint64_t callback = call.Argument(0);
+                const uint64_t output = call.Argument(2);
+
+                if (callback == 0)
+                    return call.Return(E_INVALIDARG);
+
+                if (output == 0)
+                    return call.Return(E_POINTER);
+
+                const uint64_t registration =
+                    nextRegistration.fetch_add(1, std::memory_order_relaxed);
+
+                if (!call.WriteArgument(2, &registration, sizeof(registration)))
+                    return call.Return(E_POINTER);
+
+                return call.Return(0);
+            });
+
+        modules.RegisterSystemImport(
+            library, "UnregisterAppConstrainedChangeNotification",
+            [](GuestCallContext& call) {
+                constexpr uint32_t E_INVALIDARG = 0x80070057u;
+                const uint64_t registration = call.Argument(0);
+
+                return call.Return(
+                    registration >= 0x584E540000000001ull &&
+                    registration < 0x584E550000000001ull
                         ? 0u : E_INVALIDARG
                 );
             });

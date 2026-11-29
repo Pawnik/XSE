@@ -489,50 +489,15 @@ void CPUInterpreter::CodeHook(
         return;
     }
 
-    // Diagnose RET instructions whose destination is an INT3 byte.
-    // Read the guest register and stack before Unicorn executes RET.
-    if (opcode == 0xC3 || opcode == 0xC2) {
-        uint64_t rsp = 0;
-        uint64_t returnAddress = 0;
-        uint8_t destinationOpcode = 0;
-
-        if (uc_reg_read(engine, UC_X86_REG_RSP, &rsp) == UC_ERR_OK &&
-            uc_mem_read(engine, rsp, &returnAddress,
-                        sizeof(returnAddress)) == UC_ERR_OK &&
-            uc_mem_read(engine, returnAddress, &destinationOpcode, 1) == UC_ERR_OK &&
-            destinationOpcode == 0xCC) {
-            std::cerr << "\n=== RET TO INT3 DETECTED ===\n"
-                      << "RET instruction: 0x" << std::hex << address << '\n'
-                      << "RSP before RET:  0x" << rsp << '\n'
-                      << "Return address:  0x" << returnAddress << '\n'
-                      << "Opcode:          0x" << static_cast<unsigned>(opcode)
-                      << '\n';
-
-            uint64_t rbp = 0;
-            uint64_t rsi = 0;
-            uint64_t rdi = 0;
-            uc_reg_read(engine, UC_X86_REG_RBP, &rbp);
-            uc_reg_read(engine, UC_X86_REG_RSI, &rsi);
-            uc_reg_read(engine, UC_X86_REG_RDI, &rdi);
-
-            std::cerr << "RBP:             0x" << rbp << '\n'
-                      << "RSI:             0x" << rsi << '\n'
-                      << "RDI:             0x" << rdi << '\n';
-
-            std::cerr << "Stack before RET:\n";
-            for (uint64_t i = 0; i < 10; ++i) {
-                uint64_t value = 0;
-                if (uc_mem_read(engine, rsp + i * 8,
-                                &value, sizeof(value)) != UC_ERR_OK) {
-                    break;
-                }
-                std::cerr << "  [RSP+" << std::dec << i * 8
-                          << "] = 0x" << std::hex << value << '\n';
-            }
-
-            std::cerr << "===========================\n" << std::flush;
-        }
-    }
+    // Keep a bounded instruction history for real guest breakpoints.
+    // Import trampolines are dispatched above and never enter this trace.
+    uint64_t traceRsp = 0;
+    uc_reg_read(engine, UC_X86_REG_RSP, &traceRsp);
+    self->trace_[self->traceNext_] = CPUInterpreter::TraceEntry{
+        address, traceRsp, size, opcode
+    };
+    self->traceNext_ = (self->traceNext_ + 1) % CPUInterpreter::TraceCapacity;
+    self->traceCount_ = std::min(self->traceCount_ + 1, CPUInterpreter::TraceCapacity);
 
     if (opcode == 0xC4 || opcode == 0xC5) {
         const auto result = self->ExecuteVectorInstruction(address);
@@ -551,6 +516,22 @@ void CPUInterpreter::CodeHook(
         self->stopSize_ = size;
         uc_emu_stop(engine);
     } else if (opcode == 0xCC) {
+        std::cerr << "\n=== GUEST BREAKPOINT INSTRUCTION TRACE ===\n"
+                  << "Breakpoint: 0x" << std::hex << address
+                  << "  instruction size: 0x" << size << '\n';
+        const size_t first =
+            (self->traceNext_ + CPUInterpreter::TraceCapacity - self->traceCount_) %
+            CPUInterpreter::TraceCapacity;
+        for (size_t i = 0; i < self->traceCount_; ++i) {
+            const auto& entry = self->trace_[
+                (first + i) % CPUInterpreter::TraceCapacity
+            ];
+            std::cerr << (i + 1) << ": 0x" << std::hex << entry.address
+                      << "  +" << std::dec << entry.size
+                      << "  op=0x" << std::hex << static_cast<unsigned>(entry.opcode)
+                      << "  rsp=0x" << entry.rsp << '\n';
+        }
+        std::cerr << "=== END BREAKPOINT TRACE ===\n" << std::flush;
         self->hookStopReason_ = StepResult::Breakpoint;
         self->stopAddress_ = address;
         self->stopSize_ = size;
